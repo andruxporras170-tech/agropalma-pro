@@ -690,9 +690,8 @@ def guardar_palma(finca, lote, linea, num, estado, caso, lat, lon):
     st.session_state.punto_pendiente = None
 
 PALETA_FINCAS = ["#1de9b6", "#ffab00", "#00e5ff", "#d500f9", "#76ff03"]
-
 # ==============================================================================
-# VISTA 1: FINCAS DE ANDRUX
+# VISTA 1: FINCAS DE ANDRUX (CON SELECCIÓN DIRECTA DE LOTES Y GPS)
 # ==============================================================================
 if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and not st.session_state.palmas_db):
     st.markdown(
@@ -702,7 +701,7 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
         "</div>",
         unsafe_allow_html=True,
     )
-    col_izq, col_der = st.columns([1.05, 2.95])
+    col_izq, col_der = st.columns([1.15, 2.85])
     with col_izq:
         resumen_fincas, todos_gdfs = [], []
         for idx_f, (nom, kml_str) in enumerate(st.session_state.fincas_db.items()):
@@ -713,30 +712,57 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
                 todos_gdfs.append(gdf_f)
                 p_finca = len([p for p in st.session_state.palmas_db if p["Finca"].upper() == nom.upper()])
                 resumen_fincas.append({
-                    "Finca": nom, "Lotes": len(gdf_f), "Hectáreas": round(gdf_f["Ha"].sum(), 2),
-                    "Palmas": p_finca, "lat": gdf_f["lat"].mean(), "lon": gdf_f["lon"].mean(),
-                    "color": color_f, "primer_lote": gdf_f["Name"].iloc[0],
+                    "Finca": nom,
+                    "Lotes": len(gdf_f),
+                    "ListaLotes": gdf_f["Name"].tolist(),
+                    "Hectáreas": round(gdf_f["Ha"].sum(), 2),
+                    "Palmas": p_finca,
+                    "lat": gdf_f["lat"].mean(),
+                    "lon": gdf_f["lon"].mean(),
+                    "color": color_f,
+                    "primer_lote": gdf_f["Name"].iloc[0],
                     "svg": generar_svg_poligono(gdf_f.geometry.iloc[0], color_f),
                 })
+
         if resumen_fincas:
             df_f = pd.DataFrame(resumen_fincas)
             st.markdown("### Fincas de Andrux")
             st.caption(f"{len(df_f)} fincas · {df_f['Lotes'].sum()} lotes · {df_f['Hectáreas'].sum():.1f} ha")
-            ultimo_lote_txt = st.session_state.lote_previo.split("_")[-1] if st.session_state.lote_previo else df_f["primer_lote"].iloc[0]
-            if st.button(f"Seguir en {ultimo_lote_txt} ›", type="primary", use_container_width=True):
-                st.session_state.vista_app = "Lote"
-                st.rerun()
-            for _, rf in df_f.iterrows():
+
+            # Botón rápido para volver al último lote abierto
+            if st.session_state.lote_previo and "_" in st.session_state.lote_previo:
+                f_prev, l_prev = st.session_state.lote_previo.split("_", 1)
+                if st.button(f"Seguir en {f_prev} › {l_prev}", type="primary", use_container_width=True):
+                    st.session_state.finca_activa = f_prev
+                    st.session_state.lote_activo = l_prev
+                    st.session_state.vista_app = "Lote"
+                    st.rerun()
+
+            # Tarjetas interactivas por finca con selector de lote
+            for idx_rf, rf in df_f.iterrows():
                 st.markdown(
-                    f"<div class='finca-card' style='border-left: 5px solid {rf['color']};'>"
+                    f"<div class='finca-card' style='border-left: 5px solid {rf['color']}; margin-bottom:4px;'>"
                     f"<div class='finca-title'>{rf['Finca'].upper()}</div>"
-                    f"<div class='finca-sub'>{rf['Lotes']} {'lote' if rf['Lotes']==1 else 'lotes'} · {rf['Hectáreas']} ha</div>"
-                    f"<div class='lote-row'><div>{rf['svg']}</div><div>"
-                    f"<div style='font-weight:700; font-size:13.5px; color:#fff;'>{rf['primer_lote']}</div>"
-                    f"<div style='font-size:11.5px; color:#b39ddb;'>{rf['Hectáreas']} ha · {rf['Palmas']:,} palmas</div>"
-                    f"</div></div></div>",
+                    f"<div class='finca-sub'>{rf['Lotes']} {'lote' if rf['Lotes']==1 else 'lotes'} · {rf['Hectáreas']} ha · {rf['Palmas']:,} palmas</div>"
+                    "</div>",
                     unsafe_allow_html=True,
                 )
+                c_sel_l, c_btn_l = st.columns([1.6, 1.0])
+                with c_sel_l:
+                    lote_elegido = st.selectbox(
+                        f"Lote de {rf['Finca']}",
+                        rf["ListaLotes"],
+                        key=f"sel_lote_inicio_{idx_rf}",
+                        label_visibility="collapsed",
+                    )
+                with c_btn_l:
+                    if st.button("Entrar ›", key=f"btn_entrar_{idx_rf}", use_container_width=True):
+                        st.session_state.finca_activa = rf["Finca"]
+                        st.session_state.lote_activo = lote_elegido
+                        st.session_state.lote_previo = f"{rf['Finca']}_{lote_elegido}"
+                        st.session_state.vista_app = "Lote"
+                        st.rerun()
+
         with st.expander("➕ Nuevo lote / Importar KML o VitaIA", expanded=not bool(resumen_fincas)):
             up_kml = st.file_uploader("Subir polígonos (.kml)", type=["kml"], accept_multiple_files=True)
             if up_kml and st.button("📥 Guardar KML en Nube", type="primary", use_container_width=True):
@@ -761,27 +787,44 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
     with col_der:
         if resumen_fincas:
             df_f = pd.DataFrame(resumen_fincas)
-            mapa_g = folium.Map(location=[df_f["lat"].mean(), df_f["lon"].mean()], zoom_start=13)
+            mapa_g = folium.Map(location=[df_f["lat"].mean(), df_f["lon"].mean()], zoom_start=13, max_zoom=21)
             host_g = "mt1." + "google.com"
-            folium.TileLayer(tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}", attr="Google").add_to(mapa_g)
+            folium.TileLayer(
+                tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
+                attr="Google Satellite",
+                max_zoom=21,
+            ).add_to(mapa_g)
+
+            # Botón GPS en el mapa general (requiere permiso de ubicación en el navegador)
+            LocateControl(
+                auto_start=False,
+                flyTo=True,
+                keepCurrentZoomLevel=False,
+                locateOptions={"enableHighAccuracy": True, "maxZoom": 18},
+                strings={"title": "Activar mi ubicación GPS"},
+            ).add_to(mapa_g)
+
             for gdf_item in todos_gdfs:
                 col_poly = gdf_item["Color"].iloc[0]
                 folium.GeoJson(
-                    gdf_item[["Name", "Ha", "geometry"]],
+                    gdf_item[["Finca", "Name", "Ha", "geometry"]],
                     style_function=lambda x, c=col_poly: {"fillColor": c, "color": c, "weight": 2.2, "fillOpacity": 0.22},
+                    tooltip=folium.GeoJsonTooltip(fields=["Finca", "Name", "Ha"], aliases=["Finca:", "Lote:", "Ha:"]),
                 ).add_to(mapa_g)
+
             st_folium(mapa_g, width=1150, height=680, key="mapa_fincas_vista")
     st.stop()
-
 # ==============================================================================
 # VISTA 2: OPERACIÓN DE LOTE (ESTILO VITA CAMPO)
 # ==============================================================================
 fincas_disp = list(st.session_state.fincas_db.keys()) or sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
+idx_finca_def = fincas_disp.index(st.session_state.get("finca_activa")) if st.session_state.get("finca_activa") in fincas_disp else 0
 
 # Barra Superior Estilo Breadcrumb: Fincas > FINCA > Lote
 col_b1, col_b2, col_b3 = st.columns([0.9, 1.2, 2.9])
 with col_b1:
-    finca_sel = st.selectbox("Finca", fincas_disp, label_visibility="collapsed")
+    finca_sel = st.selectbox("Finca", fincas_disp, index=idx_finca_def, label_visibility="collapsed")
+    st.session_state.finca_activa = finca_sel
 with col_b2:
     tiene_kml = finca_sel in st.session_state.fincas_db
     if tiene_kml:
@@ -790,7 +833,9 @@ with col_b2:
     else:
         gdf_lotes = gpd.GeoDataFrame()
         lista_lotes = sorted(list(set(p["Lote"] for p in st.session_state.palmas_db if p["Finca"] == finca_sel)))
-    lote_sel = st.selectbox("Lote", lista_lotes, label_visibility="collapsed")
+    idx_lote_def = lista_lotes.index(st.session_state.get("lote_activo")) if st.session_state.get("lote_activo") in lista_lotes else 0
+    lote_sel = st.selectbox("Lote", lista_lotes, index=idx_lote_def, label_visibility="collapsed")
+    st.session_state.lote_activo = lote_sel
 
 palmas_lote = [
     p for p in st.session_state.palmas_db
