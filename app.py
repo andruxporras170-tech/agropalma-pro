@@ -1123,17 +1123,19 @@ with col_mapa:
                 "coords": coords_p,
             })
 
-    host_sat = "mt1." + "google.com"
+        host_sat = "mt1." + "google.com"
+    cdn_leaf = "https://cdnjs." + "cloudflare.com"
     html_mapa_fluido = f"""
     <!DOCTYPE html>
     <html>
     <head>
       <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-      <link rel="stylesheet" href="https://unpkg.com" />
-      <script src="https://unpkg.com"></script>
+      <link rel="stylesheet" href="{cdn_leaf}/leaflet.min.css" />
+      <script src="{cdn_leaf}/leaflet.min.js"></script>
       <style>
         body {{ margin:0; padding:0; background:#130921; font-family: 'Inter', sans-serif; overflow:hidden; }}
-        #map {{ width:100vw; height:640px; border-radius:16px; }}
+        #map {{ width:100%; height:640px; border-radius:16px; }}
+
         .toolbar-float {{
           position:absolute; top:12px; left:54px; z-index:1000;
           display:flex; gap:6px; background:rgba(27,14,46,0.92);
