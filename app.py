@@ -491,7 +491,6 @@ def detectar_cogollos_ia_satelite(
     arr = np.asarray(lienzo, dtype=np.float32) / 255.0
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
 
-    # Índice de copa (ExG + Luminancia) + Filtro DoG centrado en el cogollo
     exg = 2.0 * g - r - b
     lum = 0.299 * r + 0.587 * g + 0.114 * b
     copa_score = 0.65 * exg + 0.35 * lum
@@ -672,6 +671,7 @@ defaults = {
     "vista_app": "Lote" if (st.session_state.fincas_db or st.session_state.palmas_db) else "Fincas",
     "panel_derecho": None,
     "punto_pendiente": None,
+    "palma_editando_idx": None,
     "ultimo_clic": None,
     "foco_mapa": None,
     "lote_previo": None,
@@ -679,6 +679,7 @@ defaults = {
     "sw_numeros": False,
     "sw_satelite": False,
     "ver_malla_guia": True,
+    "ver_metros_malla": True,
     "ver_track_mapa": True,
     "indice_sat": "NDVI (Vigor)",
     "anio_sat": "Última limpia",
@@ -706,10 +707,20 @@ def guardar_palma(finca, lote, linea, num, estado, caso, lat, lon):
     })
     st.session_state.punto_pendiente = None
 
+def desplazar_palma_metros(idx_db, d_norte_m, d_este_m):
+    p_obj = st.session_state.palmas_db[idx_db]
+    lat_act = float(p_obj["Lat"])
+    lon_act = float(p_obj["Lon"])
+    d_lat = d_norte_m / 111320.0
+    d_lon = d_este_m / (111320.0 * math.cos(math.radians(lat_act)))
+    p_obj["Lat"] = round(lat_act + d_lat, 7)
+    p_obj["Lon"] = round(lon_act + d_lon, 7)
+    p_obj["Fecha"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+
 PALETA_FINCAS = ["#1de9b6", "#ffab00", "#00e5ff", "#d500f9", "#76ff03"]
 
 # ==============================================================================
-# VISTA 1: FINCAS DE ANDRUX (SELECCIÓN CON CLIC DEL MOUSE O SELECTOR)
+# VISTA 1: FINCAS DE ANDRUX
 # ==============================================================================
 if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and not st.session_state.palmas_db):
     col_izq, col_der = st.columns([1.05, 2.95])
@@ -814,7 +825,7 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
     st.stop()
 
 # ==============================================================================
-# VISTA 2: OPERACIÓN DE LOTE (CONTADOR IA PURO + MALLA TRIANGULAR + CLIC LOTE)
+# VISTA 2: OPERACIÓN DE LOTE (EDICIÓN DE PUNTOS, CENTRADO Y METROS EN MALLA)
 # ==============================================================================
 fincas_disp = list(st.session_state.fincas_db.keys()) or sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
 idx_finca_def = fincas_disp.index(st.session_state.get("finca_activa")) if st.session_state.get("finca_activa") in fincas_disp else 0
@@ -835,11 +846,12 @@ with col_b2:
     lote_sel = st.selectbox("Lote", lista_lotes, index=idx_lote_def, label_visibility="collapsed")
     st.session_state.lote_activo = lote_sel
 
-palmas_lote = [
-    p for p in st.session_state.palmas_db
+palmas_lote_indices = [
+    idx for idx, p in enumerate(st.session_state.palmas_db)
     if p["Finca"].upper() == finca_sel.upper()
     and (p["Lote"].upper() == lote_sel.upper() or p["Lote"].upper().replace("LOTE ", "") == lote_sel.upper().replace("LOTE ", ""))
 ]
+palmas_lote = [st.session_state.palmas_db[i] for i in palmas_lote_indices]
 
 if st.session_state.lote_previo != f"{finca_sel}_{lote_sel}":
     st.session_state.lote_previo = f"{finca_sel}_{lote_sel}"
@@ -849,6 +861,7 @@ if st.session_state.lote_previo != f"{finca_sel}_{lote_sel}":
     elif palmas_lote:
         st.session_state.foco_mapa = [np.mean([p["Lat"] for p in palmas_lote]), np.mean([p["Lon"] for p in palmas_lote])]
     st.session_state.punto_pendiente = None
+    st.session_state.palma_editando_idx = None
 
 if tiene_kml and not gdf_lotes.empty:
     gdf_lote_act = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
@@ -876,7 +889,11 @@ with col_b3:
         unsafe_allow_html=True,
     )
 
-tiene_panel_der = (st.session_state.panel_derecho is not None) or (st.session_state.punto_pendiente is not None)
+tiene_panel_der = (
+    (st.session_state.panel_derecho is not None)
+    or (st.session_state.punto_pendiente is not None)
+    or (st.session_state.palma_editando_idx is not None)
+)
 if tiene_panel_der:
     col_izq, col_mapa, col_der_panel = st.columns([1.05, 2.15, 1.15])
 else:
@@ -890,12 +907,15 @@ with col_izq:
         st.session_state.vista_app = "Fincas"
         st.rerun()
     if n2.button("〰️\nTrack", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Track" if st.session_state.panel_derecho != "Track" else None
         st.rerun()
     if n3.button("⊞\nTablero", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Tablero" if st.session_state.panel_derecho != "Tablero" else None
         st.rerun()
     if n4.button("🗂️\nCapas", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Capas" if st.session_state.panel_derecho != "Capas" else None
         st.rerun()
 
@@ -932,20 +952,25 @@ with col_izq:
     st.markdown("<div class='sec-label'>Herramientas de Lote</div>", unsafe_allow_html=True)
     g1, g2, g3 = st.columns(3)
     if g1.button("🤖\nConteo IA", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Conteo" if st.session_state.panel_derecho != "Conteo" else None
         st.rerun()
     if g2.button("🐞\nSanidad", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Sanidad" if st.session_state.panel_derecho != "Sanidad" else None
         st.rerun()
     if g3.button("🛰️\nSatélite", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Satelite" if st.session_state.panel_derecho != "Satelite" else None
         st.rerun()
 
     g4, g5 = st.columns(2)
     if g4.button("🌱\nSuelo", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Suelo" if st.session_state.panel_derecho != "Suelo" else None
         st.rerun()
     if g5.button("🌦️\nClima", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Clima" if st.session_state.panel_derecho != "Clima" else None
         st.rerun()
 
@@ -954,20 +979,85 @@ with col_izq:
         if guardar_en_nube():
             st.toast("✅ Sincronizado en GitHub")
     if cs2.button("🌍 Export KML", use_container_width=True):
+        st.session_state.palma_editando_idx = None
         st.session_state.panel_derecho = "Exportar" if st.session_state.panel_derecho != "Exportar" else None
         st.rerun()
 
-# --- LATERAL DERECHO DESPLEGABLE ---
+# --- LATERAL DERECHO DESPLEGABLE (EDICIÓN DE PALMA, CENTRADO Y PANELES) ---
 if col_der_panel is not None:
     with col_der_panel:
         with st.container(border=True):
-            if st.session_state.punto_pendiente:
+            # 1. Editor de palma existente (al tocar un punto ya marcado)
+            if st.session_state.palma_editando_idx is not None and 0 <= st.session_state.palma_editando_idx < len(st.session_state.palmas_db):
+                idx_ed = st.session_state.palma_editando_idx
+                p_ed = st.session_state.palmas_db[idx_ed]
+
+                ce1, ce2 = st.columns([3.2, 1])
+                ce1.markdown(f"**✏️ Editar Palma L{p_ed['Codigo']}**")
+                if ce2.button("✕", key="cerrar_ed_palma", use_container_width=True):
+                    st.session_state.palma_editando_idx = None
+                    st.session_state.punto_pendiente = None
+                    st.rerun()
+
+                st.caption(f"📍 {p_ed['Lat']}, {p_ed['Lon']}")
+
+                # Controles finos para centrar el punto en el cogollo (pasos de 0.5 m)
+                st.markdown("**🎯 Centrar en Cogollo (±0.5 m):**")
+                cm_n1, cm_n2, cm_n3 = st.columns(3)
+                if cm_n2.button("⬆️ N", key="mv_n", use_container_width=True):
+                    desplazar_palma_metros(idx_ed, 0.5, 0.0)
+                    st.rerun()
+                cm_m1, cm_m2, cm_m3 = st.columns(3)
+                if cm_m1.button("⬅️ O", key="mv_o", use_container_width=True):
+                    desplazar_palma_metros(idx_ed, 0.0, -0.5)
+                    st.rerun()
+                if cm_m3.button("➡️ E", key="mv_e", use_container_width=True):
+                    desplazar_palma_metros(idx_ed, 0.0, 0.5)
+                    st.rerun()
+                cm_s1, cm_s2, cm_s3 = st.columns(3)
+                if cm_s2.button("⬇️ S", key="mv_s", use_container_width=True):
+                    desplazar_palma_metros(idx_ed, -0.5, 0.0)
+                    st.rerun()
+
+                # Si hizo otro clic cerca para reubicar directamente el punto
+                if st.session_state.punto_pendiente:
+                    n_lat, n_lon = st.session_state.punto_pendiente
+                    if st.button(f"📌 Mover punto a clic ({n_lat}, {n_lon})", use_container_width=True):
+                        p_ed["Lat"], p_ed["Lon"] = n_lat, n_lon
+                        p_ed["Fecha"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                        st.session_state.punto_pendiente = None
+                        st.rerun()
+
+                estados_lista = ["Sana", "Palma Joven", "Falla", "Resiembra", "Por confirmar"]
+                idx_est_act = estados_lista.index(p_ed["Estado"]) if p_ed["Estado"] in estados_lista else 0
+                nuevo_est = st.selectbox("Estado:", estados_lista, index=idx_est_act, key="ed_est_sel")
+
+                casos_lista = ["", "PC", "Rata", "Flecha", "Anillo Rojo", "Defoliador"]
+                idx_caso_act = casos_lista.index(p_ed.get("Caso", "")) if p_ed.get("Caso", "") in casos_lista else 0
+                nuevo_caso = st.selectbox("Novedad / Plaga:", casos_lista, index=idx_caso_act, key="ed_caso_sel")
+
+                c_sv1, c_sv2 = st.columns([1.6, 1])
+                if c_sv1.button("✅ Aplicar", type="primary", use_container_width=True):
+                    p_ed["Estado"] = nuevo_est
+                    p_ed["Caso"] = nuevo_caso
+                    p_ed["Fecha"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    st.session_state.palma_editando_idx = None
+                    st.session_state.punto_pendiente = None
+                    st.rerun()
+                if c_sv2.button("🗑️ Borrar", use_container_width=True):
+                    st.session_state.palmas_db.pop(idx_ed)
+                    st.session_state.palma_editando_idx = None
+                    st.session_state.punto_pendiente = None
+                    st.rerun()
+
+            # 2. Agregar nueva palma al tocar un espacio vacío
+            elif st.session_state.punto_pendiente:
                 lat_n, lon_n = st.session_state.punto_pendiente
                 palmas_en_linea = [p for p in palmas_lote if p["Linea"] == st.session_state.linea_actual]
                 sig_num = len(palmas_en_linea) + 1
 
                 c_hd1, c_hd2 = st.columns([3, 1])
-                c_hd1.markdown("**🌴 Marcar Palma**")
+                c_hd1.markdown("**🌴 Nueva Palma**")
                 if c_hd2.button("✕", key="cerrar_pt", use_container_width=True):
                     st.session_state.punto_pendiente = None
                     st.rerun()
@@ -985,6 +1075,7 @@ if col_der_panel is not None:
                     guardar_palma(finca_sel, lote_sel, st.session_state.linea_actual, sig_num, est_sel, caso_sel, lat_n, lon_n)
                     st.rerun()
 
+            # 3. Herramientas laterales
             elif st.session_state.panel_derecho:
                 p_act = st.session_state.panel_derecho
                 ch1, ch2 = st.columns([3.2, 1])
@@ -996,6 +1087,7 @@ if col_der_panel is not None:
                 if p_act == "Capas":
                     st.session_state.sw_puntos = st.toggle("🌴 Puntos de palmas", value=st.session_state.sw_puntos)
                     st.session_state.ver_malla_guia = st.toggle("📐 Malla triangular equilátera", value=st.session_state.ver_malla_guia)
+                    st.session_state.ver_metros_malla = st.toggle("📏 Mostrar metros entre puntos", value=st.session_state.ver_metros_malla)
                     st.session_state.sw_numeros = st.toggle("🔢 Etiquetas línea·palma", value=st.session_state.sw_numeros)
                     st.session_state.sw_satelite = st.toggle("🛰️ Vigor del satélite", value=st.session_state.sw_satelite)
                     lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
@@ -1010,6 +1102,7 @@ if col_der_panel is not None:
 
                 elif p_act == "Conteo":
                     st.session_state.ver_malla_guia = st.toggle("📐 Malla triangular equilátera", value=st.session_state.ver_malla_guia)
+                    st.session_state.ver_metros_malla = st.toggle("📏 Mostrar metros entre puntos", value=st.session_state.ver_metros_malla)
                     reemplazar_ant = st.checkbox("Reemplazar conteo anterior del lote", value=True)
                     ancla_actual = st.session_state.punto_pendiente or st.session_state.ultimo_clic
                     if ancla_actual:
@@ -1024,7 +1117,7 @@ if col_der_panel is not None:
                     usar_malla_ia = st.checkbox("Forzar malla teórica (requiere cogollo ancla y ángulo)", value=False)
 
                     if geom_lote_act is not None and st.button("🤖 Contar Cogollos y Malla", type="primary", use_container_width=True):
-                        with st.spinner("Detectando cogollos y construyendo triángulos equiláteros..."):
+                        with st.spinner("Detectando cogollos y midiendo triángulos..."):
                             if reemplazar_ant:
                                 st.session_state.palmas_db = [
                                     p for p in st.session_state.palmas_db
@@ -1107,7 +1200,16 @@ if col_der_panel is not None:
 
 # --- MAPA CENTRAL UNIFICADO ---
 with col_mapa:
-    mapa = folium.Map(location=centro_lote, zoom_start=17, max_zoom=21)
+    # Si hay una palma en edición, centrar suavemente en ella
+    if st.session_state.palma_editando_idx is not None and 0 <= st.session_state.palma_editando_idx < len(st.session_state.palmas_db):
+        p_foco = st.session_state.palmas_db[st.session_state.palma_editando_idx]
+        centro_vista = [p_foco["Lat"], p_foco["Lon"]]
+        zoom_vista = 20
+    else:
+        centro_vista = centro_lote
+        zoom_vista = 17
+
+    mapa = folium.Map(location=centro_vista, zoom_start=zoom_vista, max_zoom=21)
     host_g = "mt1." + "google.com"
     folium.TileLayer(tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}", attr="Google", max_zoom=21).add_to(mapa)
 
@@ -1154,7 +1256,7 @@ with col_mapa:
         if len(st.session_state.track_puntos) >= 2:
             folium.PolyLine(st.session_state.track_puntos, color="#ffab00", weight=4, dash_array="6").add_to(mapa)
 
-    # Malla triangular equilátera (Delaunay filtrado al marco de siembra)
+    # Malla triangular equilátera + etiquetas de metros entre puntos
     if st.session_state.ver_malla_guia and len(palmas_lote) >= 4:
         pts_arr = np.array([[p["Lon"], p["Lat"]] for p in palmas_lote])
         try:
@@ -1169,15 +1271,22 @@ with col_mapa:
             m_lat = 111320.0
             m_lon = 111320.0 * math.cos(math.radians(lat_ref))
             segmentos_tri = []
+            etiquetas_dist = []
+
             for a, b in aristas:
                 dx_m = (pts_arr[a, 0] - pts_arr[b, 0]) * m_lon
                 dy_m = (pts_arr[a, 1] - pts_arr[b, 1]) * m_lat
                 dist_m = math.hypot(dx_m, dy_m)
                 if 5.5 <= dist_m <= 12.5:
-                    segmentos_tri.append([
-                        [float(pts_arr[a, 1]), float(pts_arr[a, 0])],
-                        [float(pts_arr[b, 1]), float(pts_arr[b, 0])],
-                    ])
+                    p1_ll = [float(pts_arr[a, 1]), float(pts_arr[a, 0])]
+                    p2_ll = [float(pts_arr[b, 1]), float(pts_arr[b, 0])]
+                    segmentos_tri.append([p1_ll, p2_ll])
+
+                    if st.session_state.ver_metros_malla:
+                        mid_lat = (p1_ll[0] + p2_ll[0]) / 2.0
+                        mid_lon = (p1_ll[1] + p2_ll[1]) / 2.0
+                        etiquetas_dist.append((mid_lat, mid_lon, round(dist_m, 1)))
+
             if segmentos_tri:
                 folium.PolyLine(
                     segmentos_tri,
@@ -1185,6 +1294,21 @@ with col_mapa:
                     weight=1.1,
                     opacity=0.50,
                 ).add_to(mapa)
+
+            # Mostrar medidas en metros (máximo 250 etiquetas más cercanas al centro para mantener fluidez)
+            if st.session_state.ver_metros_malla and etiquetas_dist:
+                etiquetas_dist.sort(key=lambda e: math.hypot(e[0] - centro_vista[0], e[1] - centro_vista[1]))
+                for m_lat_p, m_lon_p, d_val in etiquetas_dist[:250]:
+                    folium.Marker(
+                        location=[m_lat_p, m_lon_p],
+                        icon=folium.DivIcon(
+                            html=(
+                                "<div style='font-size:8.5px; color:#00e5ff; background:rgba(19,9,33,0.72); "
+                                "padding:1px 3px; border-radius:4px; white-space:nowrap; font-weight:700;'>"
+                                f"{d_val}m</div>"
+                            )
+                        ),
+                    ).add_to(mapa)
         except Exception:
             pass
 
@@ -1196,55 +1320,17 @@ with col_mapa:
             "Falla": "#ff1744",         # Rojo: Falla / Puesto vacío
             "Por confirmar": "#00e5ff",
         }
-        for p in palmas_lote:
+        for idx_db_p, p in zip(palmas_lote_indices, palmas_lote):
             if st.session_state.filtro_linea != "Todas" and f"Línea {p['Linea']}" != st.session_state.filtro_linea:
                 continue
-            col_p = "#ff1744" if p.get("Caso") else colores_est.get(p["Estado"], "#1de9b6")
+            es_editada = (st.session_state.palma_editando_idx == idx_db_p)
+            col_p = "#ffffff" if es_editada else ("#ff1744" if p.get("Caso") else colores_est.get(p["Estado"], "#1de9b6"))
             folium.CircleMarker(
                 location=[p["Lat"], p["Lon"]],
-                radius=4.5,
-                color=col_p,
+                radius=7.5 if es_editada else 4.5,
+                color="#00e5ff" if es_editada else col_p,
+                weight=3 if es_editada else 1.5,
                 fill=True,
                 fill_color=col_p,
-                fill_opacity=0.92,
-                tooltip=f"L{p['Codigo']} · {p['Estado']}",
-            ).add_to(mapa)
-            if st.session_state.sw_numeros:
-                folium.Marker(
-                    location=[p["Lat"], p["Lon"]],
-                    icon=folium.DivIcon(html=f"<div style='font-size:9px; color:#fff; font-weight:bold; text-shadow:1px 1px 2px #000;'>{p['Codigo']}</div>"),
-                ).add_to(mapa)
-
-    if st.session_state.punto_pendiente:
-        folium.Marker(location=st.session_state.punto_pendiente, icon=folium.Icon(color="green", icon="plus", prefix="fa")).add_to(mapa)
-
-    out_mapa = st_folium(
-        mapa,
-        width=1150,
-        height=680,
-        returned_objects=["last_clicked"],
-        key="mapa_operativo_lote",
-    )
-
-    if out_mapa and out_mapa.get("last_clicked"):
-        clic_actual = [round(out_mapa["last_clicked"]["lat"], 7), round(out_mapa["last_clicked"]["lng"], 7)]
-        if clic_actual != st.session_state.ultimo_clic:
-            st.session_state.ultimo_clic = clic_actual
-            pt_clic_lote = Point(clic_actual[1], clic_actual[0])
-
-            cambio_lote = False
-            if tiene_kml and not gdf_lotes.empty and (geom_lote_act is None or not geom_lote_act.contains(pt_clic_lote)):
-                otro_lote = gdf_lotes[gdf_lotes.geometry.contains(pt_clic_lote)]
-                if not otro_lote.empty:
-                    nuevo_nombre_lote = otro_lote.iloc[0]["Name"]
-                    if nuevo_nombre_lote != lote_sel:
-                        st.session_state.lote_activo = nuevo_nombre_lote
-                        st.session_state.lote_previo = f"{finca_sel}_{nuevo_nombre_lote}"
-                        st.session_state.punto_pendiente = None
-                        cambio_lote = True
-
-            if not cambio_lote:
-                st.session_state.punto_pendiente = clic_actual
-                if st.session_state.track_activo:
-                    st.session_state.track_puntos.append(clic_actual)
-            st.rerun()
+                fill_opacity=0.95,
+                tooltip=f
