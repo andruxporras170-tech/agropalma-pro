@@ -3,12 +3,9 @@ streamlit-folium
 folium
 geopandas
 shapely
-rasterio
-planetary-computer
-pystac-client
-matplotlib
+scipy
+scikit-image
 numpy
 pandas
+pillow
 requests
-scikit-image
-Pillow
