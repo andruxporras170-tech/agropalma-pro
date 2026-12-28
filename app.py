@@ -531,12 +531,22 @@ def _num2deg(xtile, ytile, zoom):
     lat_deg = math.degrees(lat_rad)
     return lat_deg, lon_deg
 
-def detectar_cogollos_ia_satelite(geom_poligono, finca_destino, lote_destino, dist_min_m=6.5, sensibilidad=0.35, zoom=19):
+def detectar_cogollos_ia_satelite(
+    geom_poligono,
+    finca_destino,
+    lote_destino,
+    dist_min_m=6.8,
+    sensibilidad=0.38,
+    dist_malla_m=8.8,
+    ancla_latlon=None,
+    angulo_deg=0.0,
+    detectar_fallas_malla=True,
+    zoom=19,
+):
     minx, miny, maxx, maxy = geom_poligono.bounds
     x_min, y_max = _deg2num(miny, minx, zoom)
     x_max, y_min = _deg2num(maxy, maxx, zoom)
 
-    # Limitar mosaico para evitar sobrecarga de memoria en lotes muy grandes
     if (x_max - x_min + 1) * (y_max - y_min + 1) > 64:
         zoom = 18
         x_min, y_max = _deg2num(miny, minx, zoom)
@@ -556,6 +566,126 @@ def detectar_cogollos_ia_satelite(geom_poligono, finca_destino, lote_destino, di
                 if resp.status_code == 200:
                     tile_img = Image.open(BytesIO(resp.content)).convert("RGB")
                     lienzo.paste(tile_img, (ix * 256, iy * 256))
+            except Exception:
+                pass
+
+    arr = np.asarray(lienzo, dtype=np.float32) / 255.0
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+
+    exg = 2.0 * g - r - b
+    vigor = gaussian(exg, sigma=1.8)
+
+    lat_norte, lon_oeste = _num2deg(x_min, y_min, zoom)
+    lat_sur, lon_este = _num2deg(x_max + 1, y_max + 1, zoom)
+
+    lat_media = (lat_norte + lat_sur) / 2.0
+    m_por_px = (156543.03392 * math.cos(math.radians(lat_media))) / (2 ** zoom)
+    min_dist_px = max(3, int(round(dist_min_m / m_por_px)))
+
+    v_min, v_max = float(np.percentile(vigor, 5)), float(np.percentile(vigor, 99))
+    umbral = v_min + sensibilidad * (v_max - v_min)
+
+    picos = peak_local_max(vigor, min_distance=min_dist_px, threshold_abs=umbral)
+    alto_px, ancho_px = vigor.shape
+
+    pts_detectados = []
+    valores_pico = []
+    for py, px in picos:
+        lon = lon_oeste + (px / ancho_px) * (lon_este - lon_oeste)
+        lat = lat_norte - (py / alto_px) * (lat_norte - lat_sur)
+        pt = Point(lon, lat)
+        if geom_poligono.contains(pt):
+            # Evaluar radio de copa (ventana 3x3 alrededor del cogollo)
+            y0, y1 = max(0, py - 2), min(alto_px, py + 3)
+            x0, x1 = max(0, px - 2), min(ancho_px, px + 3)
+            intensidad_copa = float(np.mean(vigor[y0:y1, x0:x1]))
+            pts_detectados.append((lon, lat, intensidad_copa))
+            valores_pico.append(intensidad_copa)
+
+    umbral_joven = float(np.percentile(valores_pico, 22)) if len(valores_pico) > 5 else umbral
+    fecha_hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    # Si se activa la malla teórica, empareja cada nodo con la IA para hallar Sanas, Jóvenes y Fallas
+    if detectar_fallas_malla:
+        nodos_malla = generar_conteo_tresbolillo_kml(
+            geom_poligono, finca_destino, lote_destino, dist_malla_m, ancla_latlon, angulo_deg
+        )
+        if not nodos_malla:
+            return []
+
+        gdf_nodos = gpd.GeoDataFrame(
+            nodos_malla,
+            geometry=[Point(n["Lon"], n["Lat"]) for n in nodos_malla],
+            crs="EPSG:4326",
+        ).to_crs(epsg=32618)
+
+        if pts_detectados:
+            gdf_ia = gpd.GeoDataFrame(
+                {"vigor": [p[2] for p in pts_detectados]},
+                geometry=[Point(p[0], p[1]) for p in pts_detectados],
+                crs="EPSG:4326",
+            ).to_crs(epsg=32618)
+            coords_ia = np.array([(g.x, g.y) for g in gdf_ia.geometry])
+            vigores_ia = gdf_ia["vigor"].values
+        else:
+            coords_ia = np.empty((0, 2))
+            vigores_ia = np.array([])
+
+        radio_match = dist_malla_m * 0.52
+        resultado = []
+        for idx_n, row_n in gdf_nodos.iterrows():
+            nodo_dict = nodos_malla[idx_n].copy()
+            if len(coords_ia) > 0:
+                dists = np.hypot(coords_ia[:, 0] - row_n.geometry.x, coords_ia[:, 1] - row_n.geometry.y)
+                idx_min = int(np.argmin(dists))
+                if dists[idx_min] <= radio_match:
+                    # Ajusta la coordenada exacta al cogollo detectado por la IA
+                    pt_wgs = gpd.GeoSeries([gdf_ia.geometry.iloc[idx_min]], crs="EPSG:32618").to_crs(epsg=4326).iloc[0]
+                    nodo_dict["Lat"] = round(float(pt_wgs.y), 7)
+                    nodo_dict["Lon"] = round(float(pt_wgs.x), 7)
+                    if vigores_ia[idx_min] < umbral_joven:
+                        nodo_dict["Estado"] = "Palma Joven"
+                        nodo_dict["Origen"] = "IA + Malla (Joven)"
+                    else:
+                        nodo_dict["Estado"] = "Sana"
+                        nodo_dict["Origen"] = "IA + Malla (Sana)"
+                else:
+                    nodo_dict["Estado"] = "Falla"
+                    nodo_dict["Origen"] = "IA + Malla (Falla)"
+            else:
+                nodo_dict["Estado"] = "Falla"
+                nodo_dict["Origen"] = "IA + Malla (Falla)"
+            nodo_dict["Fecha"] = fecha_hoy
+            resultado.append(nodo_dict)
+        return resultado
+
+    # Solo detección libre sin malla
+    if not pts_detectados:
+        return []
+    pts_detectados.sort(key=lambda c: (round(c[0], 4), c[1]))
+    nuevas, linea_idx, palma_idx, x_ref = [], 1, 1, pts_detectados[0][0]
+    for lon, lat, vig in pts_detectados:
+        if abs(lon - x_ref) > 0.000045:
+            linea_idx += 1
+            palma_idx = 1
+            x_ref = lon
+        est_p = "Palma Joven" if vig < umbral_joven else "Sana"
+        nuevas.append({
+            "Codigo": f"{linea_idx}·{palma_idx}",
+            "Finca": finca_destino,
+            "Lote": lote_destino,
+            "Linea": linea_idx,
+            "Numero": str(palma_idx),
+            "Estado": est_p,
+            "Caso": "",
+            "Origen": "IA Cogollos",
+            "Lat": round(float(lat), 7),
+            "Lon": round(float(lon), 7),
+            "Fecha": fecha_hoy,
+        })
+        palma_idx += 1
+    return nuevas
+
             except Exception:
                 pass
 
@@ -1080,7 +1210,7 @@ if col_der_panel is not None:
                     st.rerun()
 
             # Paneles laterales según botón elegido
-            elif st.session_state.panel_derecho:
+                elif st.session_state.panel_derecho:
                 p_act = st.session_state.panel_derecho
                 ch1, ch2 = st.columns([3.2, 1])
                 ch1.markdown(f"**{p_act}**")
@@ -1109,55 +1239,51 @@ if col_der_panel is not None:
                         else:
                             st.info("Sin palmas registradas.")
 
-                elif p_act == "Conteo":
-                    modo_ia = st.radio(
-                        "Motor de conteo:",
-                        ["🤖 IA Detección de Cogollos", "📐 Malla Tresbolillo"],
-                        horizontal=True,
-                    )
+                   elif p_act == "Conteo":
+                    st.session_state.ver_malla_guia = st.toggle("📐 Mostrar líneas de malla guía", value=st.session_state.get("ver_malla_guia", True))
                     reemplazar_ant = st.checkbox("Reemplazar conteo anterior del lote", value=True)
 
-                    if modo_ia == "🤖 IA Detección de Cogollos":
-                        st.caption("Detecta automáticamente el centro (cogollo) de cada palma dentro del polígono.")
-                        dist_min_ia = st.slider("Separación mínima entre copas (m):", 5.0, 10.0, 6.8, 0.2)
-                        sens_ia = st.slider("Sensibilidad de detección:", 0.15, 0.75, 0.38, 0.05)
-
-                        if geom_lote_act is not None and st.button("🤖 Contar Cogollos con IA", type="primary", use_container_width=True):
-                            with st.spinner("Analizando copas y cogollos con IA..."):
-                                if reemplazar_ant:
-                                    st.session_state.palmas_db = [
-                                        p for p in st.session_state.palmas_db
-                                        if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
-                                    ]
-                                nuevos_ia = detectar_cogollos_ia_satelite(
-                                    geom_lote_act, finca_sel, lote_sel, dist_min_ia, sens_ia
-                                )
-                                st.session_state.palmas_db.extend(nuevos_ia)
-                                st.success(f"✅ IA detectó {len(nuevos_ia):,} palmas.")
-                                st.rerun()
+                    ancla_actual = st.session_state.punto_pendiente or st.session_state.ultimo_clic
+                    if ancla_actual:
+                        st.caption(f"🎯 Cogollo ancla: {ancla_actual[0]}, {ancla_actual[1]}")
                     else:
-                        ancla_actual = st.session_state.punto_pendiente or st.session_state.ultimo_clic
-                        dist_s = st.number_input("Distancia siembra (m):", 6.0, 12.0, 8.8, 0.1)
-                        ang_s = st.slider("Ángulo de hileras (°):", -90, 90, 0, 1)
-                        if geom_lote_act is not None and st.button("⚡ Generar Tresbolillo", type="primary", use_container_width=True):
+                        st.caption("💡 Toca un cogollo en el mapa para anclar la malla.")
+
+                    c_m1, c_m2 = st.columns(2)
+                    dist_malla = c_m1.number_input("Marco (m):", 6.0, 12.0, 8.8, 0.1)
+                    ang_malla = c_m2.number_input("Ángulo (°):", -90, 90, 0, 1)
+
+                    sens_ia = st.slider("Sensibilidad IA (Sana vs Falla):", 0.15, 0.75, 0.36, 0.04)
+                    usar_malla_ia = st.checkbox("Cruzar IA con malla (detectar Fallas y Jóvenes)", value=True)
+
+                    if geom_lote_act is not None and st.button("🤖 Clasificar Sanas, Jóvenes y Fallas", type="primary", use_container_width=True):
+                        with st.spinner("Ejecutando IA y cruzando malla tresbolillo..."):
                             if reemplazar_ant:
                                 st.session_state.palmas_db = [
                                     p for p in st.session_state.palmas_db
                                     if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
                                 ]
-                            nuevos_pts = generar_conteo_tresbolillo_kml(
-                                geom_lote_act, finca_sel, lote_sel, dist_s, ancla_actual, ang_s
+                            nuevos_ia = detectar_cogollos_ia_satelite(
+                                geom_lote_act,
+                                finca_sel,
+                                lote_sel,
+                                dist_min_m=round(dist_malla * 0.75, 1),
+                                sensibilidad=sens_ia,
+                                dist_malla_m=dist_malla,
+                                ancla_latlon=ancla_actual,
+                                angulo_deg=ang_malla,
+                                detectar_fallas_malla=usar_malla_ia,
                             )
-                            st.session_state.palmas_db.extend(nuevos_pts)
+                            st.session_state.palmas_db.extend(nuevos_ia)
                             st.session_state.punto_pendiente = None
                             st.rerun()
 
                     if palmas_lote:
                         df_lote_kml = pd.DataFrame(palmas_lote)
                         st.download_button(
-                            f"🌍 Descargar KML ({len(palmas_lote):,} palmas)",
+                            f"🌍 Descargar KML ({len(palmas_lote):,} puntos)",
                             exportar_a_kml(df_lote_kml, f"{finca_sel}_{lote_sel}").encode("utf-8"),
-                            f"Palmas_{finca_sel}_{lote_sel}.kml",
+                            f"Malla_Palmas_{finca_sel}_{lote_sel}.kml",
                             "application/vnd.google-earth.kml+xml",
                             use_container_width=True,
                         )
@@ -1237,62 +1363,29 @@ if col_der_panel is not None:
 # ==============================================================================
 # MAPA CENTRAL (SIEMPRE EN PANTALLA COMPLETA SIN SCROLL)
 # ==============================================================================
-with col_mapa:
-    mapa = folium.Map(location=centro_lote, zoom_start=17, max_zoom=21)
-    host_g = "mt1." + "google.com"
-    folium.TileLayer(
-        tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
-        attr="Google Satellite", max_zoom=21,
-    ).add_to(mapa)
+    # Dibujar líneas guía de malla tresbolillo para ubicación en campo
+    if st.session_state.get("ver_malla_guia", True) and palmas_lote:
+        df_m = pd.DataFrame(palmas_lote)
+        for _, grp_l in df_m.groupby("Linea"):
+            if len(grp_l) >= 2:
+                grp_ord = grp_l.sort_values(by="Lat")
+                coords_linea = list(zip(grp_ord["Lat"], grp_ord["Lon"]))
+                folium.PolyLine(
+                    coords_linea,
+                    color="#00e5ff",
+                    weight=1.2,
+                    opacity=0.45,
+                    dash_array="4, 4",
+                ).add_to(mapa)
 
-    LocateControl(
-        auto_start=False,
-        flyTo=True,
-        keepCurrentZoomLevel=False,
-        locateOptions={"enableHighAccuracy": True, "maxZoom": 19},
-        strings={"title": "Activar mi ubicación GPS"},
-    ).add_to(mapa)
-    MeasureControl(position="topleft", primary_length_unit="meters", primary_area_unit="hectares").add_to(mapa)
-
-    if tiene_kml and not gdf_lotes.empty:
-        for _, row_l in gdf_lotes.iterrows():
-            es_activo = row_l["Name"] == lote_sel
-            folium.GeoJson(
-                row_l.geometry,
-                style_function=lambda x, act=es_activo: {
-                    "fillColor": "#1de9b6" if act else "#7c4dff",
-                    "color": "#1de9b6" if act else "#b388ff",
-                    "weight": 3 if act else 1.5,
-                    "fillOpacity": 0.10 if act else 0.04,
-                },
-                tooltip=f"{row_l['Name']} ({row_l['Ha']} ha)",
-            ).add_to(mapa)
-
-    if st.session_state.sw_satelite and geom_lote_act is not None:
-        bounds_l = list(geom_lote_act.bounds)
-        geom_json = gpd.GeoSeries([geom_lote_act], crs="EPSG:4326").to_json()
-        img_sat, fecha_sat, stats_sat = obtener_capa_satelital_precision(
-            bounds_l, geom_json, st.session_state.anio_sat, st.session_state.indice_sat
-        )
-        if img_sat:
-            folium.raster_layers.ImageOverlay(
-                image=img_sat,
-                bounds=[[bounds_l[1], bounds_l[0]], [bounds_l[3], bounds_l[2]]],
-                opacity=0.72,
-            ).add_to(mapa)
-
-    if geomapa_datos:
-        img_idw, b_idw, vmin_i, vmax_i = generar_raster_interpolado(
-            geomapa_datos["lats"], geomapa_datos["lons"], geomapa_datos["vals"], radio_m=geomapa_datos["radio"]
-        )
-        folium.raster_layers.ImageOverlay(image=img_idw, bounds=b_idw, opacity=0.75).add_to(mapa)
-
-    if st.session_state.ver_track_mapa:
-        for tr in st.session_state.tracks_db:
-            if tr["Finca"].upper() == finca_sel.upper() and len(tr["Puntos"]) >= 2:
-                folium.PolyLine(tr["Puntos"], color="#00e5ff", weight=4).add_to(mapa)
-        if len(st.session_state.track_puntos) >= 2:
-            folium.PolyLine(st.session_state.track_puntos, color="#ffab00", weight=4, dash_array="6").add_to(mapa)
+    if st.session_state.sw_puntos and palmas_lote:
+        colores_est = {
+            "Sana": "#1de9b6",          # Verde menta: Palma Sana
+            "Palma Joven": "#ffea00",   # Amarillo: Palma Joven / Resiembra
+            "Resiembra": "#ffab00",     # Ámbar: Resiembra manual
+            "Falla": "#ff1744",         # Rojo: Falla / Puesto vacío
+            "Por confirmar": "#00e5ff",
+        }
 
     if st.session_state.sw_puntos and palmas_lote:
         colores_est = {"Sana": "#1de9b6", "Falla": "#ff5252", "Resiembra": "#ffab00", "Por confirmar": "#00e5ff"}
