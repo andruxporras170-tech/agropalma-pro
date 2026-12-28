@@ -967,13 +967,13 @@ with col_izq:
 
   # --- TARJETA CONTEO A PIE ---
   st.markdown(
-      f"<div class='card-conteo'>"
-      f"<div class='conteo-header'>"
+      "<div class='card-conteo'>"
+      "<div class='conteo-header'>"
       f"<span>CONTEO A PIE · {ha_lote} HA ({variedad_lote})</span>"
       f"<span>☁️ {st.session_state.ultima_sync.split(' ')[-1] if st.session_state.ultima_sync else 'Listo'}</span>"
-      f"</div>"
+      "</div>"
       f"<div class='conteo-num'>{len(palmas_lote):,}<span class='conteo-sub'>palmas marcadas</span></div>"
-      f"</div>",
+      "</div>",
       unsafe_allow_html=True,
   )
 
@@ -1005,19 +1005,19 @@ with col_izq:
 
   if clima_d["balance_15"] < -15:
     st.markdown(
-        f"<div class='alert-card'>"
-        f"<strong>🔴 Necesita atención &nbsp;·&nbsp; HOY</strong><br>"
+        "<div class='alert-card'>"
+        "<strong>🔴 Necesita atención &nbsp;·&nbsp; HOY</strong><br>"
         f"Salió más agua de la que llovió ({clima_d['lluvia_15']} mm vs {clima_d['et0_15']} mm): "
         f"<strong>posible estrés hídrico ({clima_d['balance_15']} mm)</strong>."
-        f"</div>",
+        "</div>",
         unsafe_allow_html=True,
     )
   else:
     st.markdown(
-        f"<div class='ok-card'>"
-        f"<strong>🟢 Balance Hídrico Óptimo &nbsp;·&nbsp; HOY</strong><br>"
+        "<div class='ok-card'>"
+        "<strong>🟢 Balance Hídrico Óptimo &nbsp;·&nbsp; HOY</strong><br>"
         f"Lluvia 15d: {clima_d['lluvia_15']} mm | ET₀: {clima_d['et0_15']} mm (+{clima_d['balance_15']} mm)."
-        f"</div>",
+        "</div>",
         unsafe_allow_html=True,
     )
 
@@ -1053,4 +1053,5 @@ with col_izq:
     with st.expander("🦟 Reportar novedad sanitaria en lote"):
       plaga = st.selectbox("Plaga / Enfermedad:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo", "Defoliador"])
       if st.button("+ Registrar Caso", use_container_width=True):
-        st.session_state.casos_sanidad.
+        st.session_state.casos_sanidad.append({
+            "Fecha": datetime.now().strftime("%Y-%m-%d %H:%
