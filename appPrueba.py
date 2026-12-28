@@ -2,27 +2,22 @@ import base64
 from datetime import datetime
 from io import BytesIO
 import json
-import math
 import os
 import tempfile
 import xml.etree.ElementTree as ET
-import folium
 import geopandas as gpd
-import numpy as np
 import pandas as pd
 import requests
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Polygon
 import streamlit as st
 import streamlit.components.v1 as components
-from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma PRUEBAS · GPS Direccional",
+    page_title="AgroPalma PRUEBAS · Radar & Lámpara GPS",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-# --- ESTILO VISUAL OSCURO ---
 st.markdown(
     """
     <style>
@@ -50,22 +45,17 @@ st.markdown(
         background-color: #00e676 !important; color: #0a140f !important;
         font-weight: 800 !important; border: none !important; border-radius: 10px !important;
     }
-    div.stButton > button[kind="secondary"] {
-        background-color: #1c2235 !important; color: #e2e8f0 !important;
-        border: 1px solid #333d5c !important; border-radius: 10px !important;
-    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# --- SINCRONIZACIÓN CON GITHUB (ARCHIVO DE PRUEBAS AISLADO) ---
 GH_TOKEN = st.secrets.get("GITHUB_TOKEN", "").strip()
 GH_REPO = st.secrets.get("GITHUB_REPO", "andruxporras170-tech/agropalma-pro").strip()
 ARCHIVO_NUBE = "base_datos_pruebas_agropalma.json"
 
 def url_nube():
-    return f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
+    return "https://api." + "github.com" + "/repos/" + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
 
 def cargar_nube():
     if not GH_TOKEN:
@@ -117,8 +107,7 @@ def guardar_nube():
         st.error(f"Error de red: {e}")
     return False
 
-# --- VISOR HTML/LEAFLET EN VIVO CON AVATAR Y LÁMPARA DIRECCIONAL ---
-def render_visor_gps_direccional(centro_lat, centro_lon, palmas_lote, poly_geojson_str=None, solo_fallas=False):
+def render_visor_gps_direccional(centro_lat, centro_lon, palmas_lote, poly_geojson_str=None, solo_fallas=False, guia_falla=True):
     puntos_js = []
     for p in palmas_lote:
         if solo_fallas and p["estado"] != "Falla":
@@ -135,6 +124,10 @@ def render_visor_gps_direccional(centro_lat, centro_lon, palmas_lote, poly_geojs
 
     puntos_json = json.dumps(puntos_js)
     poly_js = poly_geojson_str if poly_geojson_str else "null"
+    guia_js = "true" if guia_falla else "false"
+    leaflet_css = "https://unpkg.com" + "/leaflet@1.9.4/dist/leaflet.css"
+    leaflet_js = "https://unpkg.com" + "/leaflet@1.9.4/dist/leaflet.js"
+    tile_url = "https://mt1." + "google.com" + "/vt/lyrs=s&x={x}&y={y}&z={z}"
 
     html_code = f"""
     <!DOCTYPE html>
@@ -142,20 +135,29 @@ def render_visor_gps_direccional(centro_lat, centro_lon, palmas_lote, poly_geojs
     <head>
       <meta charset="utf-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <link rel="stylesheet" href="https://unpkg.com" />
-      <script src="https://unpkg.com"></script>
+      <link rel="stylesheet" href="{leaflet_css}" />
+      <script src="{leaflet_js}"></script>
       <style>
-        body {{ margin: 0; padding: 0; background: #0f111a; font-family: sans-serif; }}
-        #map {{ width: 100%; height: 670px; border-radius: 14px; }}
+        html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #0f111a; font-family: sans-serif; overflow: hidden; }}
+        #map {{ position: absolute; top: 0; bottom: 0; left: 0; right: 0; width: 100%; height: 670px; border-radius: 14px; }}
         .hud-gps {{
           position: absolute; top: 12px; right: 12px; z-index: 1000;
-          background: rgba(15, 17, 26, 0.9); border: 1px solid #00e5ff;
-          color: #e0f7fa; padding: 8px 12px; border-radius: 12px;
-          font-size: 12px; backdrop-filter: blur(4px);
+          background: rgba(15, 17, 26, 0.92); border: 1px solid #00e5ff;
+          color: #e0f7fa; padding: 10px 14px; border-radius: 12px;
+          font-size: 12px; backdrop-filter: blur(4px); min-width: 215px;
         }}
-        .btn-brujula {{
-          background: #00e5ff; color: #05161a; border: none; border-radius: 8px;
-          padding: 6px 10px; font-weight: 800; cursor: pointer; margin-top: 6px; width: 100%;
+        .radar-falla {{
+          margin-top: 6px; padding-top: 6px; border-top: 1px solid #2e3654;
+          color: #ffab40; font-weight: 700;
+        }}
+        .btn-row {{ display: flex; gap: 6px; margin-top: 8px; }}
+        .btn-hud {{
+          flex: 1; background: #00e5ff; color: #05161a; border: none; border-radius: 8px;
+          padding: 6px 8px; font-weight: 800; cursor: pointer; font-size: 11px;
+        }}
+        .btn-hud-sec {{
+          background: #1c2235; color: #e2e8f0; border: 1px solid #3b466b; border-radius: 8px;
+          padding: 6px 8px; font-weight: 700; cursor: pointer; font-size: 11px;
         }}
         .avatar-wrap {{
           position: relative; width: 90px; height: 90px;
@@ -170,140 +172,197 @@ def render_visor_gps_direccional(centro_lat, centro_lon, palmas_lote, poly_geojs
         .avatar-centro {{
           position: relative; z-index: 2; width: 22px; height: 22px;
           background: #00e5ff; border: 3px solid #ffffff; border-radius: 50%;
-          box-shadow: 0 0 12px #00e5ff, 0 0 24px rgba(0, 229, 255, 0.7);
+          box-shadow: 0 0 12px #00e5ff, 0 0 24px rgba(0, 229, 255, 0.8);
         }}
       </style>
     </head>
     <body>
       <div class="hud-gps">
         <div>🧭 <b>Rumbo:</b> <span id="txt-rumbo">0°</span> · <b>GPS:</b> <span id="txt-acc">Buscando...</span></div>
-        <button class="btn-brujula" onclick="activarBrujula()">🔦 Activar Brújula / Lámpara</button>
+        <div class="radar-falla" id="txt-radar">🎯 Falla cercana: calculando...</div>
+        <div class="btn-row">
+          <button class="btn-hud" onclick="activarBrujula()">🔦 Brújula</button>
+          <button class="btn-hud-sec" onclick="centrarEnMi()">📍 Centrar</button>
+        </div>
       </div>
       <div id="map"></div>
 
       <script>
-        const map = L.map('map', {{ maxZoom: 21 }}).setView([{centro_lat}, {centro_lon}], 19);
-        L.tileLayer('https://google.com{{x}}&y={{y}}&z={{z}}', {{
-          maxZoom: 21, attribution: 'Google Satellite'
-        }}).addTo(map);
-
-        const polyData = {poly_js};
-        if (polyData) {{
-          L.geoJSON(polyData, {{
-            style: {{ color: '#00e676', weight: 2.5, fillColor: '#00e676', fillOpacity: 0.04 }}
+        window.onload = function() {{
+          const map = L.map('map', {{ maxZoom: 21 }}).setView([{centro_lat}, {centro_lon}], 18);
+          L.tileLayer('{tile_url}', {{
+            maxZoom: 21, attribution: 'Google Satellite'
           }}).addTo(map);
-        }}
 
-        const puntos = {puntos_json};
-        puntos.forEach(p => {{
-          L.circleMarker([p.lat, p.lon], {{
-            radius: p.radio,
-            color: p.estado === 'Falla' ? '#ffffff' : '#000000',
-            weight: 1.3,
-            fillColor: p.color,
-            fillOpacity: 1.0
-          }}).bindTooltip(p.id + ' · ' + p.estado).addTo(map);
-        }});
-
-        const avatarHtml = `
-          <div class="avatar-wrap">
-            <svg id="cono-luz" class="lampara-cono" viewBox="0 0 90 90">
-              <defs>
-                <radialGradient id="hazGrad" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#00e5ff" stop-opacity="0.85" />
-                  <stop offset="65%" stop-color="#00e5ff" stop-opacity="0.30" />
-                  <stop offset="100%" stop-color="#00e5ff" stop-opacity="0.0" />
-                </radialGradient>
-              </defs>
-              <path d="M45,45 L16,4 A45,45 0 0,1 74,4 Z" fill="url(#hazGrad)" />
-              <line x1="45" y1="45" x2="45" y2="5" stroke="#ffffff" stroke-width="1.8" stroke-dasharray="3,2" opacity="0.9"/>
-            </svg>
-            <div class="avatar-centro"></div>
-          </div>
-        `;
-
-        const avatarIcon = L.divIcon({{
-          html: avatarHtml,
-          className: '',
-          iconSize: [90, 90],
-          iconAnchor: [45, 45]
-        }});
-
-        let markerUsuario = L.marker([{centro_lat}, {centro_lon}], {{ icon: avatarIcon, zIndexOffset: 1000 }}).addTo(map);
-        let circuloPrecision = null;
-
-        function actualizarRotacion(grados) {{
-          const deg = Math.round(grados);
-          document.getElementById('txt-rumbo').innerText = deg + '°';
-          const cono = document.getElementById('cono-luz');
-          if (cono) {{
-            cono.style.transform = `rotate(${{deg}}deg)`;
+          const polyData = {poly_js};
+          if (polyData) {{
+            const capaPoly = L.geoJSON(polyData, {{
+              style: {{ color: '#00e676', weight: 2.5, fillColor: '#00e676', fillOpacity: 0.05 }}
+            }}).addTo(map);
+            map.fitBounds(capaPoly.getBounds());
           }}
-        }}
 
-        if ('geolocation' in navigator) {{
-          navigator.geolocation.watchPosition(
-            (pos) => {{
-              const lat = pos.coords.latitude;
-              const lon = pos.coords.longitude;
-              const acc = Math.round(pos.coords.accuracy);
-              document.getElementById('txt-acc').innerText = acc + ' m';
+          const puntos = {puntos_json};
+          const fallas = puntos.filter(p => p.estado === 'Falla');
 
-              markerUsuario.setLatLng([lat, lon]);
-              if (!circuloPrecision) {{
-                circuloPrecision = L.circle([lat, lon], {{
-                  radius: acc, color: '#00e5ff', weight: 1, fillColor: '#00e5ff', fillOpacity: 0.08
+          puntos.forEach(p => {{
+            L.circleMarker([p.lat, p.lon], {{
+              radius: p.radio,
+              color: p.estado === 'Falla' ? '#ffffff' : '#000000',
+              weight: 1.3,
+              fillColor: p.color,
+              fillOpacity: 1.0
+            }}).bindPopup(`<b>${{p.id}}</b><br>Estado: ${{p.estado}}`).addTo(map);
+          }});
+
+          const avatarHtml = `
+            <div class="avatar-wrap">
+              <svg id="cono-luz" class="lampara-cono" viewBox="0 0 90 90">
+                <defs>
+                  <radialGradient id="hazGrad" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#00e5ff" stop-opacity="0.90" />
+                    <stop offset="65%" stop-color="#00e5ff" stop-opacity="0.35" />
+                    <stop offset="100%" stop-color="#00e5ff" stop-opacity="0.0" />
+                  </radialGradient>
+                </defs>
+                <path d="M45,45 L14,4 A45,45 0 0,1 76,4 Z" fill="url(#hazGrad)" />
+                <line x1="45" y1="45" x2="45" y2="5" stroke="#ffffff" stroke-width="2" stroke-dasharray="3,2" opacity="0.95"/>
+              </svg>
+              <div class="avatar-centro"></div>
+            </div>
+          `;
+
+          const avatarIcon = L.divIcon({{
+            html: avatarHtml,
+            className: '',
+            iconSize: [90, 90],
+            iconAnchor: [45, 45]
+          }});
+
+          let posActual = [{centro_lat}, {centro_lon}];
+          let markerUsuario = L.marker(posActual, {{ icon: avatarIcon, zIndexOffset: 1000 }}).addTo(map);
+          let circuloPrecision = null;
+          let lineaGuia = null;
+          const mostrarGuia = {guia_js};
+
+          function distanciaMetros(lat1, lon1, lat2, lon2) {{
+            const R = 6371000;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon/2) * Math.sin(dLon/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+          }}
+
+          function actualizarRadarFalla(lat, lon) {{
+            if (!mostrarGuia || fallas.length === 0) {{
+              document.getElementById('txt-radar').innerText = '✅ Sin fallas pendientes';
+              if (lineaGuia) {{ map.removeLayer(lineaGuia); lineaGuia = null; }}
+              return;
+            }}
+            let masCercana = null;
+            let minDist = Infinity;
+            fallas.forEach(f => {{
+              const d = distanciaMetros(lat, lon, f.lat, f.lon);
+              if (d < minDist) {{
+                minDist = d;
+                masCercana = f;
+              }}
+            }});
+            if (masCercana) {{
+              document.getElementById('txt-radar').innerText = `🎯 ${{masCercana.id}} a ${{minDist.toFixed(1)}} m`;
+              const coordsLinea = [[lat, lon], [masCercana.lat, masCercana.lon]];
+              if (!lineaGuia) {{
+                lineaGuia = L.polyline(coordsLinea, {{
+                  color: '#ff9100', weight: 2.5, dashArray: '6, 6', opacity: 0.9
                 }}).addTo(map);
-                map.setView([lat, lon], 19);
               }} else {{
-                circuloPrecision.setLatLng([lat, lon]);
-                circuloPrecision.setRadius(acc);
+                lineaGuia.setLatLngs(coordsLinea);
               }}
-
-              if (pos.coords.heading !== null && !isNaN(pos.coords.heading)) {{
-                actualizarRotacion(pos.coords.heading);
-              }}
-            }},
-            (err) => {{
-              document.getElementById('txt-acc').innerText = 'Vista previa (sin GPS)';
-            }},
-            {{ enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }}
-          );
-        }}
-
-        function manejarOrientacion(event) {{
-          let heading = null;
-          if (event.webkitCompassHeading !== undefined) {{
-            heading = event.webkitCompassHeading;
-          }} else if (event.alpha !== null) {{
-            heading = 360 - event.alpha;
+            }}
           }}
-          if (heading !== null && !isNaN(heading)) {{
-            actualizarRotacion(heading);
-          }}
-        }}
 
-        function activarBrujula() {{
-          if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {{
-            DeviceOrientationEvent.requestPermission()
-              .then(state => {{
-                if (state === 'granted') {{
-                  window.addEventListener('deviceorientation', manejarOrientacion, true);
+          actualizarRadarFalla(posActual[0], posActual[1]);
+
+          window.centrarEnMi = function() {{
+            map.setView(posActual, 20);
+          }};
+
+          window.actualizarRotacion = function(grados) {{
+            const deg = Math.round(grados);
+            document.getElementById('txt-rumbo').innerText = deg + '°';
+            const cono = document.getElementById('cono-luz');
+            if (cono) {{
+              cono.style.transform = `rotate(${{deg}}deg)`;
+            }}
+          }};
+
+          if ('geolocation' in navigator) {{
+            navigator.geolocation.watchPosition(
+              (pos) => {{
+                const lat = pos.coords.latitude;
+                const lon = pos.coords.longitude;
+                const acc = Math.round(pos.coords.accuracy);
+                posActual = [lat, lon];
+                document.getElementById('txt-acc').innerText = acc + ' m';
+
+                markerUsuario.setLatLng(posActual);
+                actualizarRadarFalla(lat, lon);
+
+                if (!circuloPrecision) {{
+                  circuloPrecision = L.circle(posActual, {{
+                    radius: acc, color: '#00e5ff', weight: 1, fillColor: '#00e5ff', fillOpacity: 0.08
+                  }}).addTo(map);
+                }} else {{
+                  circuloPrecision.setLatLng(posActual);
+                  circuloPrecision.setRadius(acc);
                 }}
-              }})
-              .catch(console.error);
-          }} else {{
-            window.addEventListener('deviceorientationabsolute', manejarOrientacion, true);
-            window.addEventListener('deviceorientation', manejarOrientacion, true);
+
+                if (pos.coords.heading !== null && !isNaN(pos.coords.heading)) {{
+                  window.actualizarRotacion(pos.coords.heading);
+                }}
+              }},
+              (err) => {{
+                document.getElementById('txt-acc').innerText = 'Vista previa (sin GPS)';
+              }},
+              {{ enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }}
+            );
           }}
-        }}
+
+          function manejarOrientacion(event) {{
+            let heading = null;
+            if (event.webkitCompassHeading !== undefined) {{
+              heading = event.webkitCompassHeading;
+            }} else if (event.alpha !== null) {{
+              heading = 360 - event.alpha;
+            }}
+            if (heading !== null && !isNaN(heading)) {{
+              window.actualizarRotacion(heading);
+            }}
+          }}
+
+          window.activarBrujula = function() {{
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {{
+              DeviceOrientationEvent.requestPermission()
+                .then(state => {{
+                  if (state === 'granted') {{
+                    window.addEventListener('deviceorientation', manejarOrientacion, true);
+                  }}
+                }})
+                .catch(console.error);
+            }} else {{
+              window.addEventListener('deviceorientationabsolute', manejarOrientacion, true);
+              window.addEventListener('deviceorientation', manejarOrientacion, true);
+            }}
+          }};
+        }};
       </script>
     </body>
     </html>
     """
     components.html(html_code, height=685)
 
-# --- FUNCIONES GEOESPACIALES EN REGVEN / UTM 19N (EPSG:2202) ---
 def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
     tmp_path = None
     gdf = gpd.GeoDataFrame()
@@ -354,7 +413,6 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
     gdf["lon"] = centroides_wgs.x
     return gdf[["Name", "Ha", "lat", "lon", "geometry"]]
 
-# --- ESTADO DE SESIÓN ---
 if "init_pruebas" not in st.session_state:
     nube = cargar_nube()
     st.session_state.lotes_kml = nube.get("lotes_kml", {}) if nube else {}
@@ -362,8 +420,7 @@ if "init_pruebas" not in st.session_state:
     st.session_state.ultima_sync = nube.get("actualizado", "Pruebas Local") if nube else "Pruebas Local"
     st.session_state.init_pruebas = True
 
-# --- INTERFAZ PRINCIPAL ---
-st.markdown("<div class='test-banner'>🧪 ENTORNO DE PRUEBAS (appPrueba.py) · AVATAR CON LÁMPARA DIRECCIONAL</div>", unsafe_allow_html=True)
+st.markdown("<div class='test-banner'>🧪 ENTORNO DE PRUEBAS (appPrueba.py) · RADAR DE FALLA + LÁMPARA GPS</div>", unsafe_allow_html=True)
 
 col_panel, col_mapa = st.columns([1.15, 2.85])
 
@@ -421,6 +478,20 @@ with col_panel:
     )
 
     solo_fallas = st.toggle("🔴 Ver SOLO fallas ('malas')", value=False)
+    guia_falla = st.toggle("🎯 Línea guía a falla más cercana", value=True)
+
+    # Cambio rápido de estado por ID de palma (ej. L4-P12)
+    if palmas_lote:
+        with st.expander("✏️ Cambiar estado de palma en campo"):
+            ids_lista = [p["id"] for p in palmas_lote]
+            id_edit = st.selectbox("Palma:", ids_lista)
+            nuevo_est = st.radio("Nuevo estado:", ["Sana", "Falla", "Resiembra"], horizontal=True)
+            if st.button("✅ Aplicar cambio", use_container_width=True):
+                for p in st.session_state.palmas:
+                    if p["lote"] == lote_act and p["id"] == id_edit:
+                        p["estado"] = nuevo_est
+                        break
+                st.rerun()
 
     if st.button("☁️ Guardar Pruebas en GitHub", type="primary", use_container_width=True):
         if guardar_nube():
@@ -437,4 +508,4 @@ with col_mapa:
         centro = [8.9, -71.9]
         poly_str = None
 
-    render_visor_gps_direccional(centro[0], centro[1], palmas_lote, poly_str, solo_fallas=solo_fallas)
+    render_visor_gps_direccional(centro[0], centro[1], palmas_lote, poly_str, solo_fallas=solo_fallas, guia_falla=guia_falla)
