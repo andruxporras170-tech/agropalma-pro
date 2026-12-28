@@ -72,7 +72,12 @@ ARCHIVO_NUBE = "base_datos_agropalma.json"
 def cargar_desde_nube():
   if not GH_TOKEN:
     return None
-  url = f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
+url = (
+    "https://api."
+    + "github.com"
+    + "/repos/"
+    + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
+)
   headers = {"Authorization": f"token {GH_TOKEN}"}
   try:
     r = requests.get(url, headers=headers, timeout=12)
@@ -87,7 +92,12 @@ def guardar_en_nube():
   if not GH_TOKEN:
     st.error("⚠️ Configura GITHUB_TOKEN en Settings > Secrets de Streamlit.")
     return False
-  url = f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
+url = (
+    "https://api."
+    + "github.com"
+    + "/repos/"
+    + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
+)
   headers = {
       "Authorization": f"token {GH_TOKEN}",
       "Accept": "application/vnd.github.v3+json",
