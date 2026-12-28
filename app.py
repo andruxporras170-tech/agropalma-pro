@@ -1325,7 +1325,7 @@ with col_mapa:
                 continue
             es_editada = (st.session_state.palma_editando_idx == idx_db_p)
             col_p = "#ffffff" if es_editada else ("#ff1744" if p.get("Caso") else colores_est.get(p["Estado"], "#1de9b6"))
-            folium.CircleMarker(
+                        folium.CircleMarker(
                 location=[p["Lat"], p["Lon"]],
                 radius=7.5 if es_editada else 4.5,
                 color="#00e5ff" if es_editada else col_p,
@@ -1333,4 +1333,65 @@ with col_mapa:
                 fill=True,
                 fill_color=col_p,
                 fill_opacity=0.95,
-                tooltip=f
+                tooltip=f"Clic para editar/centrar: L{p['Codigo']} · {p['Estado']}",
+            ).add_to(mapa)
+            if st.session_state.sw_numeros:
+                folium.Marker(
+                    location=[p["Lat"], p["Lon"]],
+                    icon=folium.DivIcon(html=f"<div style='font-size:9px; color:#fff; font-weight:bold; text-shadow:1px 1px 2px #000;'>{p['Codigo']}</div>"),
+                ).add_to(mapa)
+
+    if st.session_state.punto_pendiente:
+        folium.Marker(location=st.session_state.punto_pendiente, icon=folium.Icon(color="green", icon="plus", prefix="fa")).add_to(mapa)
+
+    out_mapa = st_folium(
+        mapa,
+        width=1150,
+        height=680,
+        returned_objects=["last_clicked"],
+        key="mapa_operativo_lote",
+    )
+
+    if out_mapa and out_mapa.get("last_clicked"):
+        clic_actual = [round(out_mapa["last_clicked"]["lat"], 7), round(out_mapa["last_clicked"]["lng"], 7)]
+        if clic_actual != st.session_state.ultimo_clic:
+            st.session_state.ultimo_clic = clic_actual
+            pt_clic_lote = Point(clic_actual[1], clic_actual[0])
+
+            # 1. Verificar si tocó otro lote vecino para cambiar de lote
+            cambio_lote = False
+            if tiene_kml and not gdf_lotes.empty and (geom_lote_act is None or not geom_lote_act.contains(pt_clic_lote)):
+                otro_lote = gdf_lotes[gdf_lotes.geometry.contains(pt_clic_lote)]
+                if not otro_lote.empty:
+                    nuevo_nombre_lote = otro_lote.iloc[0]["Name"]
+                    if nuevo_nombre_lote != lote_sel:
+                        st.session_state.lote_activo = nuevo_nombre_lote
+                        st.session_state.lote_previo = f"{finca_sel}_{nuevo_nombre_lote}"
+                        st.session_state.punto_pendiente = None
+                        st.session_state.palma_editando_idx = None
+                        cambio_lote = True
+
+            if not cambio_lote:
+                # 2. Si ya está editando una palma, guardar el nuevo clic como destino para re-centrarla
+                if st.session_state.palma_editando_idx is not None:
+                    st.session_state.punto_pendiente = clic_actual
+                else:
+                    # 3. Buscar si tocó una palma existente (radio <= 3.6 metros) para editarla/centrarla
+                    idx_cercano = None
+                    dist_min_clic = 999.0
+                    m_lat_c = 111320.0
+                    m_lon_c = 111320.0 * math.cos(math.radians(clic_actual[0]))
+                    for idx_db_p, p in zip(palmas_lote_indices, palmas_lote):
+                        d_m = math.hypot((p["Lat"] - clic_actual[0]) * m_lat_c, (p["Lon"] - clic_actual[1]) * m_lon_c)
+                        if d_m < dist_min_clic:
+                            dist_min_clic = d_m
+                            idx_cercano = idx_db_p
+
+                    if idx_cercano is not None and dist_min_clic <= 3.6:
+                        st.session_state.palma_editando_idx = idx_cercano
+                        st.session_state.punto_pendiente = None
+                    else:
+                        st.session_state.punto_pendiente = clic_actual
+                        if st.session_state.track_activo:
+                            st.session_state.track_puntos.append(clic_actual)
+            st.rerun()
