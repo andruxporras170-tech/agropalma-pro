@@ -363,7 +363,7 @@ def obtener_suelo_completo(lat, lon):
         "DA": 1.32,
     }
 
-# --- AGRICULTURA DE PRECISIÓN: SATÉLITE SENTINEL-2 (VIGOR NDVI, CLOROFILA NDRE, AGUA NDWI, AMBIENTES) ---
+# --- AGRICULTURA DE PRECISIÓN: SATÉLITE SENTINEL-2 ---
 @st.cache_data(show_spinner=False)
 def obtener_capa_satelital_precision(bounds_wgs84, geom_wgs84_json, anio, indice="NDVI (Vigor)"):
   host_mpc = "planetarycomputer." + "microsoft.com"
@@ -1053,5 +1053,3 @@ with col_izq:
     with st.expander("🦟 Reportar novedad sanitaria en lote"):
       plaga = st.selectbox("Plaga / Enfermedad:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo", "Defoliador"])
       if st.button("+ Registrar Caso", use_container_width=True):
-        st.session_state.casos_sanidad.append({
-            "Fecha": datetime.now().strftime("%Y-%m-%d %H:%
