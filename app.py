@@ -22,7 +22,7 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma Pro",
+    page_title="AgroPalma Pro · Agricultura de Precisión",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -41,7 +41,7 @@ st.markdown(
         display: flex; align-items: center; justify-content: space-between;
     }
     .nav-crumb { font-size: 14px; font-weight: 600; color: #e0d4fc; }
-    .nav-crumb span { color: #00e676; }
+    .nav-crumb span { color: #1de9b6; }
 
     .card-conteo {
         background: linear-gradient(145deg, #1b0e2e 0%, #24133d 100%);
@@ -94,6 +94,11 @@ st.markdown(
     .kpi-label { font-size: 11px; color: #a58fd1; }
     .kpi-val { font-size: 13px; font-weight: 700; color: #ffffff; margin-top: 2px; }
 
+    .dia-card {
+        background: #1d1033; border: 1px solid #3b2063; border-radius: 12px;
+        padding: 8px; text-align: center;
+    }
+
     .bottom-sheet {
         background: #1b0e2e; border: 1.5px solid #2e1a4d; border-radius: 16px;
         padding: 12px 16px; margin-top: 6px;
@@ -109,7 +114,7 @@ st.markdown(
     }
     .legend-grad {
         height: 10px; border-radius: 5px; margin: 5px 0;
-        background: linear-gradient(90deg, #2e7d32 0%, #9ccc65 30%, #ffee58 60%, #ff7043 85%, #d32f2f 100%);
+        background: linear-gradient(90deg, #1e88e5 0%, #43a047 30%, #fdd835 60%, #fb8c00 80%, #e53935 100%);
     }
 
     div.stButton > button[kind="primary"] {
@@ -313,9 +318,185 @@ def generar_svg_poligono(geom, color="#1de9b6"):
   except Exception:
     return "🌴"
 
-# --- INTERPOLADOR ESPACIAL IDW ---
+# --- AGRICULTURA DE PRECISIÓN: SUELO COMPLETO (pH, CIC, MO, TEXTURA) ---
 @st.cache_data(show_spinner=False)
-def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
+def obtener_suelo_completo(lat, lon):
+  host_sg = "rest." + "isric.org"
+  url = (
+      f"https://{host_sg}/soilgrids/v2.0/properties/query"
+      f"?lon={lon}&lat={lat}&property=phh2o&property=cec&property=soc&property=clay&property=sand&property=silt&property=bdod"
+      "&depth=0-30cm&value=mean"
+  )
+  try:
+    layers = requests.get(url, timeout=8).json().get("properties", {}).get("layers", [])
+    d = {l["name"]: l["depths"][0]["values"]["mean"] for l in layers if l["depths"][0]["values"]["mean"] is not None}
+    ph = round(d.get("phh2o", 56) / 10.0, 1)
+    cic = round(d.get("cec", 145) / 10.0, 1)  # cmol(c)/kg
+    co_g_kg = d.get("soc", 180) / 10.0        # g/kg
+    mo_pct = round((co_g_kg / 10.0) * 1.724, 2)  # Factor Van Bemmelen -> % Materia Orgánica
+    arcilla = round(d.get("clay", 310) / 10.0, 1)
+    arena = round(d.get("sand", 390) / 10.0, 1)
+    limo = round(d.get("silt", 300) / 10.0, 1)
+    da = round(d.get("bdod", 132) / 100.0, 2)
+    return {
+        "pH": ph,
+        "CIC": cic,
+        "MO": mo_pct,
+        "CO": round(co_g_kg, 1),
+        "Arcilla": arcilla,
+        "Arena": arena,
+        "Limo": limo,
+        "DA": da,
+    }
+  except Exception:
+    return {
+        "pH": 5.6,
+        "CIC": 14.5,
+        "MO": 3.10,
+        "CO": 18.0,
+        "Arcilla": 31.0,
+        "Arena": 39.0,
+        "Limo": 30.0,
+        "DA": 1.32,
+    }
+
+# --- AGRICULTURA DE PRECISIÓN: SATÉLITE SENTINEL-2 (VIGOR NDVI, CLOROFILA NDRE, AGUA NDWI, AMBIENTES) ---
+@st.cache_data(show_spinner=False)
+def obtener_capa_satelital_precision(bounds_wgs84, geom_wgs84_json, anio, indice="NDVI (Vigor)"):
+  host_mpc = "planetarycomputer." + "microsoft.com"
+  catalog = pystac_client.Client.open(f"https://{host_mpc}/api/stac/v1", modifier=planetary_computer.sign_inplace)
+  rango = (
+      f"{(datetime.now() - timedelta(days=150)).strftime('%Y-%m-%d')}/{datetime.now().strftime('%Y-%m-%d')}"
+      if anio == "Última limpia" else f"{anio}-01-01/{anio}-12-31"
+  )
+  items = list(catalog.search(collections=["sentinel-2-l2a"], bbox=bounds_wgs84, datetime=rango, query={"eo:cloud_cover": {"lt": 15}}).items())
+  if not items:
+    return None, None, {}
+  mejor = sorted(items, key=lambda x: x.properties["eo:cloud_cover"])[0]
+  gdf_clip = gpd.read_file(geom_wgs84_json)
+
+  def leer(b):
+    with rasterio.open(mejor.assets[b].href) as src:
+      out, _ = mask(src, gdf_clip.to_crs(src.crs).geometry, crop=True)
+      return out[0].astype("float32")
+
+  b8 = leer("B08")
+  b4 = leer("B04")
+  mascara_nube = b4 > 1800
+
+  ndvi = np.where(((b8 + b4) == 0) | mascara_nube, np.nan, (b8 - b4) / (b8 + b4))
+
+  if indice == "NDRE (Clorofila / N)":
+    b5 = leer("B05")
+    matriz = np.where(((b8 + b5) == 0) | mascara_nube, np.nan, (b8 - b5) / (b8 + b5))
+    cmap_sel, vmin, vmax = "YlGn", 0.15, 0.65
+  elif indice == "NDWI (Estrés Hídrico)":
+    b11 = leer("B11")
+    # Reescalar B11 (20m) al tamaño de B08 (10m) si difieren
+    if b11.shape != b8.shape:
+      b11 = np.repeat(np.repeat(b11, 2, axis=0), 2, axis=1)[: b8.shape[0], : b8.shape[1]]
+    matriz = np.where(((b8 + b11) == 0) | mascara_nube, np.nan, (b8 - b11) / (b8 + b11))
+    cmap_sel, vmin, vmax = "RdYlBu", -0.2, 0.5
+  elif indice == "Ambientes de Manejo (3 Zonas)":
+    validos = ndvi[~np.isnan(ndvi)]
+    if len(validos) > 10:
+      p33, p66 = np.percentile(validos, [33, 66])
+      matriz = np.where(np.isnan(ndvi), np.nan, np.where(ndvi < p33, 1.0, np.where(ndvi < p66, 2.0, 3.0)))
+    else:
+      matriz = ndvi
+    cmap_sel, vmin, vmax = "RdYlGn", 1.0, 3.0
+  else:
+    matriz = ndvi
+    cmap_sel, vmin, vmax = "RdYlGn", 0.25, 0.85
+
+  valid_vals = matriz[~np.isnan(matriz)]
+  stats = {
+      "media": round(float(np.mean(valid_vals)), 3) if len(valid_vals) else 0.0,
+      "min": round(float(np.min(valid_vals)), 3) if len(valid_vals) else 0.0,
+      "max": round(float(np.max(valid_vals)), 3) if len(valid_vals) else 0.0,
+  }
+
+  fig, ax = plt.subplots(figsize=(6, 6), dpi=150)
+  ax.axis("off")
+  ax.imshow(matriz, cmap=cmap_sel, vmin=vmin, vmax=vmax)
+  buf = BytesIO()
+  plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
+  plt.close(fig)
+  return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", mejor.datetime.strftime("%d/%m/%Y"), stats
+
+# --- AGROMETEOROLOGÍA: CLIMA ACTUAL, UV Y PRONÓSTICO LUNES A DOMINGO ---
+@st.cache_data(ttl=1800, show_spinner=False)
+def obtener_clima_y_pronostico_semanal(lat, lon):
+  host_clima = "api." + "open-meteo.com"
+  url = (
+      f"https://{host_clima}/v1/forecast?latitude={round(lat, 5)}&longitude={round(lon, 5)}"
+      "&current=temperature_2m,relative_humidity_2m,uv_index,wind_speed_10m"
+      "&daily=temperature_2m_min,temperature_2m_max,precipitation_sum,et0_fao_evapotranspiration,uv_index_max,precipitation_probability_max"
+      "&past_days=15&forecast_days=8&timezone=auto"
+  )
+  dias_es = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+  try:
+    rc = requests.get(url, timeout=8).json()
+    curr = rc["current"]
+    daily = rc["daily"]
+
+    t_act = round(curr["temperature_2m"])
+    hum_act = round(curr.get("relative_humidity_2m", 78))
+    uv_act = round(curr.get("uv_index", 0), 1)
+    viento_act = round(curr.get("wind_speed_10m", 8), 1)
+
+    # Los primeros 15 registros son los días pasados para el balance hídrico
+    lluvia_15 = round(sum(filter(None, daily["precipitation_sum"][:15])), 1)
+    et0_15 = round(sum(filter(None, daily["et0_fao_evapotranspiration"][:15])), 1)
+    balance_15 = round(lluvia_15 - et0_15, 1)
+
+    t_min_hoy = round(daily["temperature_2m_min"][15])
+    t_max_hoy = round(daily["temperature_2m_max"][15])
+    uv_max_hoy = round(daily["uv_index_max"][15], 1)
+
+    # Pronóstico de los próximos 7 días ordenado de Lunes a Domingo
+    pronostico = []
+    for i in range(15, min(22, len(daily["time"]))):
+      dt_obj = datetime.strptime(daily["time"][i], "%Y-%m-%d")
+      idx_sem = dt_obj.weekday()
+      lluv_d = round(daily["precipitation_sum"][i] or 0.0, 1)
+      prob_d = int(daily["precipitation_probability_max"][i] or 0)
+      uv_d = round(daily["uv_index_max"][i] or 0.0, 1)
+      tmin_d = round(daily["temperature_2m_min"][i])
+      tmax_d = round(daily["temperature_2m_max"][i])
+      et0_d = round(daily["et0_fao_evapotranspiration"][i] or 0.0, 1)
+
+      ventana = "✅ Óptima aplicación" if (lluv_d < 3.0 and prob_d < 45) else "⚠️ Riesgo lavado lluvia"
+      pronostico.append({
+          "orden_sem": idx_sem,
+          "Día": dias_es[idx_sem],
+          "Fecha": dt_obj.strftime("%d/%m"),
+          "Mín (°C)": tmin_d,
+          "Máx (°C)": tmax_d,
+          "Lluvia (mm)": lluv_d,
+          "Prob (%)": prob_d,
+          "ET₀ (mm)": et0_d,
+          "Rayos UV": uv_d,
+          "Aplicación Foliar": ventana,
+      })
+    pronostico_lun_dom = sorted(pronostico, key=lambda x: x["orden_sem"])
+
+    return {
+        "t_act": t_act, "t_min": t_min_hoy, "t_max": t_max_hoy,
+        "hum": hum_act, "uv_act": uv_act, "uv_max": uv_max_hoy, "viento": viento_act,
+        "lluvia_15": lluvia_15, "et0_15": et0_15, "balance_15": balance_15,
+        "semana": pronostico_lun_dom,
+    }
+  except Exception:
+    return {
+        "t_act": 27, "t_min": 24, "t_max": 32, "hum": 80, "uv_act": 6.5, "uv_max": 9.5, "viento": 7.0,
+        "lluvia_15": 35.0, "et0_15": 52.0, "balance_15": -17.0,
+        "semana": [],
+    }
+
+# --- INTERPOLADOR ESPACIAL IDW + VALIDACIÓN CRUZADA ---
+@st.cache_data(show_spinner=False)
+def generar_raster_interpolado(lats, lons, vals, radio_m=45.0, potencia=2.0):
   lats = np.array(lats, dtype=float)
   lons = np.array(lons, dtype=float)
   vals = np.array(vals, dtype=float)
@@ -343,12 +524,27 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
   mascara_fuera = min_dist > radio_m
 
   dist_safe = np.maximum(dist, 0.5)
-  pesos = 1.0 / (dist_safe**2)
+  pesos = 1.0 / (dist_safe**potencia)
   pesos = np.where(dist <= radio_m * 2.5, pesos, 0.0)
   suma_pesos = np.sum(pesos, axis=2)
 
   interp = np.where(suma_pesos > 0, np.sum(pesos * vals[None, None, :], axis=2) / np.maximum(suma_pesos, 1e-12), np.nan)
   interp = np.where(mascara_fuera, np.nan, interp)
+
+  dx_pt = (lons[:, None] - lons[None, :]) * m_per_deg_lon
+  dy_pt = (lats[:, None] - lats[None, :]) * m_per_deg_lat
+  d_pt = np.sqrt(dx_pt**2 + dy_pt**2)
+  np.fill_diagonal(d_pt, np.inf)
+  w_pt = np.where(d_pt <= radio_m * 2.5, 1.0 / (np.maximum(d_pt, 0.5) ** potencia), 0.0)
+  s_w = np.sum(w_pt, axis=1)
+  valid_cv = s_w > 0
+  if np.any(valid_cv):
+    pred_cv = np.sum(w_pt[valid_cv] * vals[None, :], axis=1) / s_w[valid_cv]
+    errores = pred_cv - vals[valid_cv]
+    rmse = float(np.sqrt(np.mean(errores**2)))
+    mae = float(np.mean(np.abs(errores)))
+  else:
+    rmse, mae = 0.0, 0.0
 
   vmin = float(np.nanmin(vals))
   vmax = float(np.nanmax(vals))
@@ -357,14 +553,14 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
 
   fig, ax = plt.subplots(figsize=(6, 6), dpi=160)
   ax.axis("off")
-  ax.imshow(interp, cmap="RdYlGn_r", vmin=vmin, vmax=vmax, aspect="auto")
+  ax.imshow(interp, cmap="Spectral_r", vmin=vmin, vmax=vmax, aspect="auto")
   buf = BytesIO()
   plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
   plt.close(fig)
 
   img_b64 = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
   bounds = [[min_lat, min_lon], [max_lat, max_lon]]
-  return img_b64, bounds, vmin, vmax
+  return img_b64, bounds, vmin, vmax, rmse, mae
 
 # --- CONTEO AUTOMÁTICO DE PALMAS DESDE KML ---
 def contar_palmas_desde_kml_puntos(kml_texto, finca_destino, lote_destino, geom_lote=None):
@@ -581,55 +777,10 @@ def guardar_palma(finca, lote, linea, num, estado, caso, lat, lon):
   st.session_state.foco_mapa = [lat, lon]
   st.session_state.punto_pendiente = None
 
-@st.cache_data(show_spinner=False)
-def obtener_capa_satelital_limpia(bounds_wgs84, geom_wgs84_json, anio):
-  host_mpc = "planetarycomputer." + "microsoft.com"
-  catalog = pystac_client.Client.open(f"https://{host_mpc}/api/stac/v1", modifier=planetary_computer.sign_inplace)
-  rango = (
-      f"{(datetime.now() - timedelta(days=150)).strftime('%Y-%m-%d')}/{datetime.now().strftime('%Y-%m-%d')}"
-      if anio == "Última limpia" else f"{anio}-01-01/{anio}-12-31"
-  )
-  items = list(catalog.search(collections=["sentinel-2-l2a"], bbox=bounds_wgs84, datetime=rango, query={"eo:cloud_cover": {"lt": 15}}).items())
-  if not items:
-    return None, None
-  mejor = sorted(items, key=lambda x: x.properties["eo:cloud_cover"])[0]
-  gdf_clip = gpd.read_file(geom_wgs84_json)
-
-  def leer(b):
-    with rasterio.open(mejor.assets[b].href) as src:
-      out, _ = mask(src, gdf_clip.to_crs(src.crs).geometry, crop=True)
-      return out[0].astype("float32")
-
-  b8, b4 = leer("B08"), leer("B04")
-  denom = b8 + b4
-  ndvi = np.where((denom == 0) | (b4 > 1800), np.nan, (b8 - b4) / denom)
-  fig, ax = plt.subplots(figsize=(6, 6), dpi=150)
-  ax.axis("off")
-  ax.imshow(ndvi, cmap="RdYlGn", vmin=0.25, vmax=0.85)
-  buf = BytesIO()
-  plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
-  plt.close(fig)
-  return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", mejor.datetime.strftime("%d/%m/%Y")
-
-@st.cache_data(show_spinner=False)
-def obtener_suelo(lat, lon):
-  host_sg = "rest." + "isric.org"
-  url = f"https://{host_sg}/soilgrids/v2.0/properties/query?lon={lon}&lat={lat}&property=phh2o&property=clay&property=sand&property=soc&depth=0-30cm&value=mean"
-  try:
-    layers = requests.get(url, timeout=8).json().get("properties", {}).get("layers", [])
-    d = {l["name"]: l["depths"][0]["values"]["mean"] for l in layers if l["depths"][0]["values"]["mean"] is not None}
-    return {
-        "pH": round(d.get("phh2o", 56) / 10.0, 1),
-        "Arcilla": round(d.get("clay", 300) / 10.0, 1),
-        "CO": round(d.get("soc", 180) / 10.0, 1),
-    }
-  except Exception:
-    return {"pH": 5.6, "Arcilla": 31.0, "CO": 18.0}
-
 PALETA_FINCAS = ["#1de9b6", "#ffab00", "#00e5ff", "#d500f9", "#76ff03"]
 
 # ==============================================================================
-# VISTA 1: FINCAS DE ANDRUX
+# MÓDULO 1: FINCAS DE ANDRUX
 # ==============================================================================
 if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and not st.session_state.palmas_db):
   st.markdown(
@@ -766,13 +917,13 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
   st.stop()
 
 # ==============================================================================
-# VISTA 2: MAPA OPERATIVO DE LOTE + GEOMAPA INTERPOLADO + KML
+# MÓDULOS 2, 3, 4 Y 5: LOTE · PRECISIÓN · GEOFREGALVIS · CONTAR KML · TABLERO
 # ==============================================================================
 fincas_disp = list(st.session_state.fincas_db.keys())
 if not fincas_disp and st.session_state.palmas_db:
   fincas_disp = sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
 
-col_izq, col_der = st.columns([1.05, 2.95])
+col_izq, col_der = st.columns([1.08, 2.92])
 
 with col_izq:
   c_nav1, c_nav2 = st.columns([1.1, 1.4])
@@ -808,14 +959,15 @@ with col_izq:
     geom_lote_act = gdf_lote_act.geometry
     centro_lote = st.session_state.foco_mapa or [gdf_lote_act["lat"], gdf_lote_act["lon"]]
     ha_lote = gdf_lote_act["Ha"]
-    variedad_lote = "Palma"
+    variedad_lote = "Palma de Aceite"
     estado_labor = "Al día"
   else:
     geom_lote_act = None
     centro_lote = st.session_state.foco_mapa or ([palmas_lote[0]["Lat"], palmas_lote[0]["Lon"]] if palmas_lote else [8.9, -71.9])
     ha_lote = round(len(palmas_lote) / 143.0, 2)
-    variedad_lote, estado_labor = "Palma", "Al día"
+    variedad_lote, estado_labor = "Palma de Aceite", "Al día"
 
+  # --- TARJETA CONTEO A PIE ---
   st.markdown(
       f"""<div class='card-conteo'>
       <div class='conteo-header'>
@@ -827,6 +979,7 @@ with col_izq:
       unsafe_allow_html=True,
   )
 
+  # --- MENÚ LATERAL ILUMINADO ---
   st.markdown("<div class='menu-box'>", unsafe_allow_html=True)
   if st.button("🌴  Fincas", use_container_width=True):
     st.session_state.vista_app = "Fincas"
@@ -848,27 +1001,16 @@ with col_izq:
         st.download_button("📐 Polígonos (.kml)", gdf_a_kml_texto(gdf_lotes, finca_sel).encode("utf-8"), f"Lotes_{finca_sel}.kml", use_container_width=True)
   st.markdown("</div>", unsafe_allow_html=True)
 
-  host_clima = "api." + "open-meteo.com"
-  try:
-    rc = requests.get(
-        f"https://{host_clima}/v1/forecast?latitude={round(centro_lote[0],5)}&longitude={round(centro_lote[1],5)}&current=temperature_2m&daily=temperature_2m_min,temperature_2m_max,precipitation_sum,et0_fao_evapotranspiration&past_days=15&forecast_days=1&timezone=auto",
-        timeout=8,
-    ).json()
-    t_act = round(rc["current"]["temperature_2m"])
-    t_min = round(rc["daily"]["temperature_2m_min"][-1])
-    t_max = round(rc["daily"]["temperature_2m_max"][-1])
-    lluvia_15 = round(sum(filter(None, rc["daily"]["precipitation_sum"][:-1])), 1)
-    et0_15 = round(sum(filter(None, rc["daily"]["et0_fao_evapotranspiration"][:-1])), 1)
-    balance_15 = round(lluvia_15 - et0_15, 1)
-  except Exception:
-    t_act, t_min, t_max, lluvia_15, et0_15, balance_15 = 26, 24, 31, 0.0, 0.0, 0.0
+  # --- DATOS AGROMETEOROLÓGICOS Y DE SUELO ---
+  clima_d = obtener_clima_y_pronostico_semanal(centro_lote[0], centro_lote[1])
+  suelo_d = obtener_suelo_completo(round(centro_lote[0], 4), round(centro_lote[1], 4))
 
-  if balance_15 < -15:
+  if clima_d["balance_15"] < -15:
     st.markdown(
         f"""<div class='alert-card'>
         <strong>🔴 Necesita atención &nbsp;·&nbsp; HOY</strong><br>
-        Salió más agua de la que llovió ({lluvia_15} mm vs {et0_15} mm):
-        <strong>posible estrés hídrico ({balance_15} mm)</strong>.
+        Salió más agua de la que llovió ({clima_d['lluvia_15']} mm vs {clima_d['et0_15']} mm):
+        <strong>posible estrés hídrico ({clima_d['balance_15']} mm)</strong>.
         </div>""",
         unsafe_allow_html=True,
     )
@@ -876,191 +1018,15 @@ with col_izq:
     st.markdown(
         f"""<div class='ok-card'>
         <strong>🟢 Balance Hídrico Óptimo &nbsp;·&nbsp; HOY</strong><br>
-        Lluvia 15d: {lluvia_15} mm | ET₀: {et0_15} mm (+{balance_15} mm).
+        Lluvia 15d: {clima_d['lluvia_15']} mm | ET₀: {clima_d['et0_15']} mm (+{clima_d['balance_15']} mm).
         </div>""",
         unsafe_allow_html=True,
     )
 
-  suelo_d = obtener_suelo(round(centro_lote[0], 4), round(centro_lote[1], 4))
-  casos_lote = [p for p in palmas_lote if p.get("Caso", "")] + [
-      c for c in st.session_state.casos_sanidad if c["Finca"] == finca_sel and c["Lote"] == lote_sel
-  ]
-
+  # --- MINI KPIS DE SUELO (pH, CIC, MO) ---
   st.markdown(
       f"""<div class='kpi-grid'>
       <div class='kpi-mini'>
-        <div class='kpi-label'>🌱 Sanidad</div>
-        <div class='kpi-val'>{f"{len(casos_lote)} casos" if casos_lote else "Sin dato"}</div>
+        <div class='kpi-label'>🧪 Suelo pH</div>
+        <div class='kpi-val'>{suelo_d['pH']}</div>
       </div>
-      <div class='kpi-mini'>
-        <div class='kpi-label'>🚜 Labores</div>
-        <div class='kpi-val'>{estado_labor[:10]}</div>
-      </div>
-      <div class='kpi-mini'>
-        <div class='kpi-label'>💧 Suelo pH</div>
-        <div class='kpi-val'>{suelo_d['pH']} · Arc {suelo_d['Arcilla']}%</div>
-      </div>
-      </div>""",
-      unsafe_allow_html=True,
-  )
-
-  filtro_mod = st.radio(
-      "Sección", ["Todo", "GeoMapa", "Contar KML", "Sanidad", "NDVI"], horizontal=True, label_visibility="collapsed"
-  )
-
-  sw_puntos, sw_numeros, filtro_linea, sw_ndvi, anio_ndvi = True, False, "Todas", False, "2025"
-  geomapa_activo = False
-  geomapa_datos = None
-  vista_geomapa = "Mapa"
-
-  if filtro_mod == "Todo":
-    sw_puntos = st.toggle("Mostrar puntos de palmas", value=True)
-    sw_numeros = st.toggle("Etiquetas línea·palma", value=False)
-    lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
-    filtro_linea = st.selectbox("Filtrar por Línea:", ["Todas"] + [f"Línea {l}" for l in lineas_disp])
-
-  elif filtro_mod == "GeoMapa":
-    geomapa_activo = True
-    st.markdown("#### ⠿ GeoMapa Plagas & Censos")
-    st.caption("De puntos de campo a ráster interpolado")
-
-    fuente_geo = st.radio("Fuente de datos:", ["Censo CSV externo", "Plagas/Fallas del lote"], horizontal=True)
-
-    if fuente_geo == "Censo CSV externo":
-      up_geo_csv = st.file_uploader("Importar CSV (Censo producción / plagas)", type=["csv"], key="geo_csv_up")
-      if up_geo_csv is not None:
-        df_raw_g = pd.read_csv(up_geo_csv)
-        st.session_state.df_geomapa = df_raw_g
-        st.session_state.nombre_csv_geomapa = up_geo_csv.name
-
-      if st.session_state.df_geomapa is not None:
-        df_g = st.session_state.df_geomapa.copy()
-        cols_all = df_g.columns.tolist()
-        lat_default = next((c for c in cols_all if "lat" in c.lower()), cols_all[0])
-        lon_default = next((c for c in cols_all if "lon" in c.lower() or "lng" in c.lower()), cols_all[min(1, len(cols_all) - 1)])
-
-        c_lat, c_lon = st.columns(2)
-        with c_lat:
-          col_lat = st.selectbox("Latitud", cols_all, index=cols_all.index(lat_default))
-        with c_lon:
-          col_lon = st.selectbox("Longitud", cols_all, index=cols_all.index(lon_default))
-
-        cols_num = [
-            c for c in cols_all
-            if c not in [col_lat, col_lon, "id", "ID"] and pd.api.types.is_numeric_dtype(df_g[c])
-        ]
-        if not cols_num:
-          cols_num = [c for c in cols_all if c not in [col_lat, col_lon]]
-
-        var_interp = st.selectbox("Variable a interpolar", cols_num)
-        radio_interp = st.slider("Radio de influencia (m):", min_value=15, max_value=120, value=45, step=5)
-        vista_geomapa = st.radio("Vista:", ["Mapa", "Gráfica"], horizontal=True)
-
-        df_clean = df_g[[col_lat, col_lon, var_interp]].copy()
-        df_clean[col_lat] = pd.to_numeric(df_clean[col_lat], errors="coerce")
-        df_clean[col_lon] = pd.to_numeric(df_clean[col_lon], errors="coerce")
-        df_clean[var_interp] = pd.to_numeric(df_clean[var_interp], errors="coerce")
-        total_filas = len(df_clean)
-        df_valid = df_clean.dropna()
-        descartados = total_filas - len(df_valid)
-
-        st.caption(
-            f"**{st.session_state.nombre_csv_geomapa}**: {len(df_valid)} puntos válidos, {descartados} descartados por datos vacíos."
-        )
-
-        if len(df_valid) >= 3:
-          geomapa_datos = {
-              "lats": df_valid[col_lat].tolist(),
-              "lons": df_valid[col_lon].tolist(),
-              "vals": df_valid[var_interp].tolist(),
-              "var": var_interp,
-              "radio": float(radio_interp),
-          }
-          centro_lote = [float(df_valid[col_lat].mean()), float(df_valid[col_lon].mean())]
-        else:
-          st.warning("Se necesitan al menos 3 puntos numéricos válidos para interpolar.")
-    else:
-      if len(palmas_lote) >= 3:
-        plagas_unicas = sorted(list(set(p["Caso"] for p in palmas_lote if p.get("Caso"))))
-        opciones_lote = ["Todas las novedades / Fallas"] + plagas_unicas
-        filtro_plaga_geo = st.selectbox("Variable del lote a interpolar:", opciones_lote)
-        radio_interp = st.slider("Radio de influencia (m):", min_value=15, max_value=120, value=40, step=5)
-        vista_geomapa = st.radio("Vista:", ["Mapa", "Gráfica"], horizontal=True)
-
-        lats_l = [p["Lat"] for p in palmas_lote]
-        lons_l = [p["Lon"] for p in palmas_lote]
-        if filtro_plaga_geo == "Todas las novedades / Fallas":
-          vals_l = [1.0 if (p.get("Caso") or p["Estado"] != "Sana") else 0.0 for p in palmas_lote]
-        else:
-          vals_l = [1.0 if p.get("Caso") == filtro_plaga_geo else 0.0 for p in palmas_lote]
-
-        geomapa_datos = {
-            "lats": lats_l,
-            "lons": lons_l,
-            "vals": vals_l,
-            "var": filtro_plaga_geo,
-            "radio": float(radio_interp),
-        }
-      else:
-        st.info("Marca o importa al menos 3 palmas en este lote para generar el mapa de calor.")
-
-  elif filtro_mod == "Contar KML":
-    st.markdown("**1. Contar desde KML de puntos (QGIS / DetectorPalmas)**")
-    up_pts_kml = st.file_uploader("Subir KML de puntos (.kml)", type=["kml"], key="kml_pts_up")
-    filtrar_borde = st.checkbox("Recortar puntos dentro del polígono del lote", value=True)
-    if up_pts_kml and st.button("📥 Importar y Contar Palmas KML", type="primary", use_container_width=True):
-      txt_pts = up_pts_kml.getvalue().decode("utf-8", errors="ignore")
-      geom_filtro = geom_lote_act if (filtrar_borde and geom_lote_act is not None) else None
-      nuevas_kml = contar_palmas_desde_kml_puntos(txt_pts, finca_sel, lote_sel, geom_filtro)
-      if nuevas_kml:
-        st.session_state.palmas_db.extend(nuevas_kml)
-        st.success(f"✅ ¡{len(nuevas_kml):,} palmas contadas desde el KML!")
-        st.rerun()
-      else:
-        st.warning("No se encontraron puntos dentro del KML o dentro del polígono.")
-
-    st.divider()
-    st.markdown("**2. Conteo automático en polígono KML (Tresbolillo)**")
-    if geom_lote_act is not None:
-      dist_m = st.number_input("Distancia entre palmas (m):", min_value=6.0, max_value=12.0, value=9.0, step=0.5)
-      if st.button("🌴 Generar Conteo Tresbolillo en Lote", use_container_width=True):
-        st.session_state.palmas_db = [
-            p for p in st.session_state.palmas_db
-            if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
-        ]
-        generadas = generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_m)
-        st.session_state.palmas_db.extend(generadas)
-        st.success(f"✅ ¡{len(generadas):,} palmas generadas en {lote_sel}!")
-        st.rerun()
-    else:
-      st.caption("Carga primero el polígono KML de este lote.")
-
-  elif filtro_mod == "Sanidad":
-    plaga = st.selectbox("Reportar novedad sanitaria:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo"])
-    if st.button("+ Registrar Caso en Lote", use_container_width=True):
-      st.session_state.casos_sanidad.append({
-          "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
-          "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga,
-      })
-      st.success(f"Registrado: {plaga}")
-
-  elif filtro_mod == "NDVI":
-    sw_ndvi = st.toggle("Activar Verdor Sentinel-2 (NDVI)", value=True)
-    anio_ndvi = st.selectbox("Periodo Satélite:", ["2025", "2024", "Última limpia"])
-
-with col_der:
-  st.markdown(
-      f"""<div class='top-nav'>
-      <div class='nav-crumb'>🌴 Fincas &nbsp;›&nbsp; {finca_sel} &nbsp;›&nbsp; <span>{lote_sel}</span></div>
-      <div style='font-size:12px; color:#e0d4fc;'>🌡️ <b>{t_act}°C</b> ({t_min}°–{t_max}°) &nbsp;|&nbsp; 💧 {lluvia_15} mm</div>
-      </div>""",
-      unsafe_allow_html=True,
-  )
-
-  # --- MODO GRÁFICA ESTADÍSTICA DE GEOMAPA ---
-  if geomapa_activo and geomapa_datos and vista_geomapa == "Gráfica":
-    vals_arr = np.array(geomapa_datos["vals"], dtype=float)
-    var_nombre = geomapa_datos["var"]
-    g1, g2, g3, g4 = st.columns(4)
-    g1.metric("Muestras válidas", f"{len(vals_arr):,}")
-    g2.metric
