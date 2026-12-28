@@ -292,15 +292,18 @@ def gdf_a_kml_texto(gdf, nombre_doc="Finca"):
       continue
     coords_str = " ".join([f"{c[0]},{c[1]},0" for c in poly.exterior.coords])
     nombre_lote = str(row.get("Name", f"Lote {idx+1}"))
-    placemarks.append(f"""
-    <Placemark>
-      <name>{nombre_lote}</name>
-      <Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>
-    </Placemark>""")
-  return f"""<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://opengis.net">
-<Document><name>{nombre_doc}</name>{''.join(placemarks)}</Document>
-</kml>"""
+    placemarks.append(
+        "<Placemark>"
+        f"<name>{nombre_lote}</name>"
+        f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
+        "</Placemark>"
+    )
+  return (
+      "<?xml version='1.0' encoding='UTF-8'?>"
+      "<kml xmlns='http://opengis.net'>"
+      f"<Document><name>{nombre_doc}</name>{''.join(placemarks)}</Document>"
+      "</kml>"
+  )
 
 def generar_svg_poligono(geom, color="#1de9b6"):
   try:
@@ -331,9 +334,9 @@ def obtener_suelo_completo(lat, lon):
     layers = requests.get(url, timeout=8).json().get("properties", {}).get("layers", [])
     d = {l["name"]: l["depths"][0]["values"]["mean"] for l in layers if l["depths"][0]["values"]["mean"] is not None}
     ph = round(d.get("phh2o", 56) / 10.0, 1)
-    cic = round(d.get("cec", 145) / 10.0, 1)  # cmol(c)/kg
-    co_g_kg = d.get("soc", 180) / 10.0        # g/kg
-    mo_pct = round((co_g_kg / 10.0) * 1.724, 2)  # Factor Van Bemmelen -> % Materia Orgánica
+    cic = round(d.get("cec", 145) / 10.0, 1)
+    co_g_kg = d.get("soc", 180) / 10.0
+    mo_pct = round((co_g_kg / 10.0) * 1.724, 2)
     arcilla = round(d.get("clay", 310) / 10.0, 1)
     arena = round(d.get("sand", 390) / 10.0, 1)
     limo = round(d.get("silt", 300) / 10.0, 1)
@@ -392,7 +395,6 @@ def obtener_capa_satelital_precision(bounds_wgs84, geom_wgs84_json, anio, indice
     cmap_sel, vmin, vmax = "YlGn", 0.15, 0.65
   elif indice == "NDWI (Estrés Hídrico)":
     b11 = leer("B11")
-    # Reescalar B11 (20m) al tamaño de B08 (10m) si difieren
     if b11.shape != b8.shape:
       b11 = np.repeat(np.repeat(b11, 2, axis=0), 2, axis=1)[: b8.shape[0], : b8.shape[1]]
     matriz = np.where(((b8 + b11) == 0) | mascara_nube, np.nan, (b8 - b11) / (b8 + b11))
@@ -445,7 +447,6 @@ def obtener_clima_y_pronostico_semanal(lat, lon):
     uv_act = round(curr.get("uv_index", 0), 1)
     viento_act = round(curr.get("wind_speed_10m", 8), 1)
 
-    # Los primeros 15 registros son los días pasados para el balance hídrico
     lluvia_15 = round(sum(filter(None, daily["precipitation_sum"][:15])), 1)
     et0_15 = round(sum(filter(None, daily["et0_fao_evapotranspiration"][:15])), 1)
     balance_15 = round(lluvia_15 - et0_15, 1)
@@ -454,7 +455,6 @@ def obtener_clima_y_pronostico_semanal(lat, lon):
     t_max_hoy = round(daily["temperature_2m_max"][15])
     uv_max_hoy = round(daily["uv_index_max"][15], 1)
 
-    # Pronóstico de los próximos 7 días ordenado de Lunes a Domingo
     pronostico = []
     for i in range(15, min(22, len(daily["time"]))):
       dt_obj = datetime.strptime(daily["time"][i], "%Y-%m-%d")
@@ -784,10 +784,10 @@ PALETA_FINCAS = ["#1de9b6", "#ffab00", "#00e5ff", "#d500f9", "#76ff03"]
 # ==============================================================================
 if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and not st.session_state.palmas_db):
   st.markdown(
-      f"""<div class='top-nav'>
-      <div class='nav-crumb'>🌴 <span>AgroPalma Campo</span> &nbsp;›&nbsp; Fincas</div>
-      <div style='font-size:12px; color:#9e86c9;'>☁️ Sincronizado: {st.session_state.ultima_sync}</div>
-      </div>""",
+      "<div class='top-nav'>"
+      "<div class='nav-crumb'>🌴 <span>AgroPalma Campo</span> &nbsp;›&nbsp; Fincas</div>"
+      f"<div style='font-size:12px; color:#9e86c9;'>☁️ Sincronizado: {st.session_state.ultima_sync}</div>"
+      "</div>",
       unsafe_allow_html=True,
   )
 
@@ -827,17 +827,15 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
         if busqueda and busqueda.lower() not in rf["Finca"].lower():
           continue
         st.markdown(
-            f"""<div class='finca-card' style='border-left: 5px solid {rf["color"]};'>
-            <div class='finca-title'>{rf['Finca'].upper()}</div>
-            <div class='finca-sub'>{rf['Lotes']} {'lote' if rf['Lotes']==1 else 'lotes'} · {rf['Hectáreas']} ha</div>
-            <div class='lote-row'>
-              <div>{rf['svg']}</div>
-              <div>
-                <div style='font-weight:700; font-size:13.5px; color:#fff;'>{rf['primer_lote']}</div>
-                <div style='font-size:11.5px; color:#b39ddb;'>{rf['Hectáreas']} ha · {rf['Palmas']:,} palmas</div>
-              </div>
-            </div>
-            </div>""",
+            f"<div class='finca-card' style='border-left: 5px solid {rf['color']};'>"
+            f"<div class='finca-title'>{rf['Finca'].upper()}</div>"
+            f"<div class='finca-sub'>{rf['Lotes']} {'lote' if rf['Lotes']==1 else 'lotes'} · {rf['Hectáreas']} ha</div>"
+            f"<div class='lote-row'>"
+            f"<div>{rf['svg']}</div>"
+            f"<div>"
+            f"<div style='font-weight:700; font-size:13.5px; color:#fff;'>{rf['primer_lote']}</div>"
+            f"<div style='font-size:11.5px; color:#b39ddb;'>{rf['Hectáreas']} ha · {rf['Palmas']:,} palmas</div>"
+            f"</div></div></div>",
             unsafe_allow_html=True,
         )
 
@@ -896,19 +894,19 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
         ).add_to(mapa_g)
 
       for _, rf in df_f.iterrows():
-        html_insignia = f"""
-        <div style="display:flex; flex-direction:column; align-items:center;">
-          <div style="background:#1b0e2e; border:1.5px solid {rf['color']}; border-radius:12px;
-                      padding:4px 10px; color:white; font-family:sans-serif; text-align:center;
-                      white-space:nowrap; box-shadow:0 4px 12px rgba(0,0,0,0.8);">
-            <div style="font-weight:800; font-size:12px;">{rf['Finca']}</div>
-            <div style="font-size:10px; color:#cbb6f5;">{rf['Lotes']} {'lote' if rf['Lotes']==1 else 'lotes'} · {rf['Hectáreas']} ha</div>
-          </div>
-          <div style="width:34px; height:34px; border-radius:50%; background:#1b0e2e; border:2px solid {rf['color']};
-                      display:flex; align-items:center; justify-content:center; margin-top:4px; font-size:16px;
-                      box-shadow:0 3px 8px rgba(0,0,0,0.8);">🌴</div>
-        </div>
-        """
+        html_insignia = (
+            "<div style='display:flex; flex-direction:column; align-items:center;'>"
+            f"<div style='background:#1b0e2e; border:1.5px solid {rf['color']}; border-radius:12px;"
+            "padding:4px 10px; color:white; font-family:sans-serif; text-align:center;"
+            "white-space:nowrap; box-shadow:0 4px 12px rgba(0,0,0,0.8);'>"
+            f"<div style='font-weight:800; font-size:12px;'>{rf['Finca']}</div>"
+            f"<div style='font-size:10px; color:#cbb6f5;'>{rf['Lotes']} {'lote' if rf['Lotes']==1 else 'lotes'} · {rf['Hectáreas']} ha</div>"
+            "</div>"
+            f"<div style='width:34px; height:34px; border-radius:50%; background:#1b0e2e; border:2px solid {rf['color']};"
+            "display:flex; align-items:center; justify-content:center; margin-top:4px; font-size:16px;"
+            "box-shadow:0 3px 8px rgba(0,0,0,0.8);'>🌴</div>"
+            "</div>"
+        )
         folium.Marker(location=[rf["lat"], rf["lon"]], icon=folium.DivIcon(html=html_insignia)).add_to(mapa_g)
 
       st_folium(mapa_g, width=1150, height=700, key="mapa_fincas_vista")
@@ -969,13 +967,13 @@ with col_izq:
 
   # --- TARJETA CONTEO A PIE ---
   st.markdown(
-      f"""<div class='card-conteo'>
-      <div class='conteo-header'>
-        <span>CONTEO A PIE · {ha_lote} HA ({variedad_lote})</span>
-        <span>☁️ {st.session_state.ultima_sync.split(' ')[-1] if st.session_state.ultima_sync else 'Listo'}</span>
-      </div>
-      <div class='conteo-num'>{len(palmas_lote):,}<span class='conteo-sub'>palmas marcadas</span></div>
-      </div>""",
+      f"<div class='card-conteo'>"
+      f"<div class='conteo-header'>"
+      f"<span>CONTEO A PIE · {ha_lote} HA ({variedad_lote})</span>"
+      f"<span>☁️ {st.session_state.ultima_sync.split(' ')[-1] if st.session_state.ultima_sync else 'Listo'}</span>"
+      f"</div>"
+      f"<div class='conteo-num'>{len(palmas_lote):,}<span class='conteo-sub'>palmas marcadas</span></div>"
+      f"</div>",
       unsafe_allow_html=True,
   )
 
@@ -1007,26 +1005,52 @@ with col_izq:
 
   if clima_d["balance_15"] < -15:
     st.markdown(
-        f"""<div class='alert-card'>
-        <strong>🔴 Necesita atención &nbsp;·&nbsp; HOY</strong><br>
-        Salió más agua de la que llovió ({clima_d['lluvia_15']} mm vs {clima_d['et0_15']} mm):
-        <strong>posible estrés hídrico ({clima_d['balance_15']} mm)</strong>.
-        </div>""",
+        f"<div class='alert-card'>"
+        f"<strong>🔴 Necesita atención &nbsp;·&nbsp; HOY</strong><br>"
+        f"Salió más agua de la que llovió ({clima_d['lluvia_15']} mm vs {clima_d['et0_15']} mm): "
+        f"<strong>posible estrés hídrico ({clima_d['balance_15']} mm)</strong>."
+        f"</div>",
         unsafe_allow_html=True,
     )
   else:
     st.markdown(
-        f"""<div class='ok-card'>
-        <strong>🟢 Balance Hídrico Óptimo &nbsp;·&nbsp; HOY</strong><br>
-        Lluvia 15d: {clima_d['lluvia_15']} mm | ET₀: {clima_d['et0_15']} mm (+{clima_d['balance_15']} mm).
-        </div>""",
+        f"<div class='ok-card'>"
+        f"<strong>🟢 Balance Hídrico Óptimo &nbsp;·&nbsp; HOY</strong><br>"
+        f"Lluvia 15d: {clima_d['lluvia_15']} mm | ET₀: {clima_d['et0_15']} mm (+{clima_d['balance_15']} mm)."
+        f"</div>",
         unsafe_allow_html=True,
     )
 
   # --- MINI KPIS DE SUELO (pH, CIC, MO) ---
   st.markdown(
-      f"""<div class='kpi-grid'>
-      <div class='kpi-mini'>
-        <div class='kpi-label'>🧪 Suelo pH</div>
-        <div class='kpi-val'>{suelo_d['pH']}</div>
-      </div>
+      "<div class='kpi-grid'>"
+      f"<div class='kpi-mini'><div class='kpi-label'>🧪 Suelo pH</div><div class='kpi-val'>{suelo_d['pH']}</div></div>"
+      f"<div class='kpi-mini'><div class='kpi-label'>⚡ CIC</div><div class='kpi-val'>{suelo_d['CIC']} cmol</div></div>"
+      f"<div class='kpi-mini'><div class='kpi-label'>🌱 Mat. Orgánica</div><div class='kpi-val'>{suelo_d['MO']}%</div></div>"
+      "</div>",
+      unsafe_allow_html=True,
+  )
+
+  # --- SELECTOR DE MÓDULOS POR LOTE ---
+  filtro_mod = st.radio(
+      "Módulo",
+      ["Lote", "Precisión", "GeoFregalvis", "Contar KML", "Tablero"],
+      horizontal=True,
+      label_visibility="collapsed",
+  )
+
+  sw_puntos, sw_numeros, filtro_linea = True, False, "Todas"
+  sw_satelite, indice_sat, anio_sat = False, "NDVI (Vigor)", "2025"
+  geomapa_activo, geomapa_datos, vista_geomapa = False, None, "Mapa"
+  tablero_activo = False
+  ver_pronostico_semanal = False
+
+  if filtro_mod == "Lote":
+    sw_puntos = st.toggle("Mostrar puntos de palmas", value=True)
+    sw_numeros = st.toggle("Etiquetas línea·palma", value=False)
+    lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
+    filtro_linea = st.selectbox("Filtrar por Línea:", ["Todas"] + [f"Línea {l}" for l in lineas_disp])
+    with st.expander("🦟 Reportar novedad sanitaria en lote"):
+      plaga = st.selectbox("Plaga / Enfermedad:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo", "Defoliador"])
+      if st.button("+ Registrar Caso", use_container_width=True):
+        st.session_state.casos_sanidad.
