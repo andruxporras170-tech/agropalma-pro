@@ -2,7 +2,7 @@ import base64
 from datetime import datetime, timedelta
 from io import BytesIO
 import folium
-from folium.plugins import LocateControl
+from folium.plugins import Draw, LocateControl
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,371 +16,468 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma Pro v4.0", layout="wide", initial_sidebar_state="collapsed"
+    page_title="AgroPalma Pro",
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
-# Inicializar memoria de puntos marcados al tocar el mapa
-if "puntos_marcados" not in st.session_state:
-  st.session_state.puntos_marcados = []
+# --- ESTILO VISUAL ESTILO APP MÓVIL OSCURA ---
+st.markdown(
+    """
+<style>
+    .stApp { background-color: #13091f; color: #ffffff; }
+    header[data-testid="stHeader"] { background: transparent; }
+    .pill-header {
+        background: #1f1135; border: 1.5px solid #00e676; border-radius: 25px;
+        padding: 8px 16px; display: inline-block; font-weight: bold;
+        color: #ffffff; margin-bottom: 8px; box-shadow: 0 0 10px rgba(0,230,118,0.2);
+    }
+    .pill-counter {
+        background: #1f1135; border: 1.5px solid #7c4dff; border-radius: 18px;
+        padding: 6px 14px; font-size: 16px; font-weight: bold; color: #ffffff;
+        display: inline-block; margin-bottom: 8px;
+    }
+    .layer-card {
+        background: #1c0f2e; border-radius: 16px; padding: 14px;
+        border: 1px solid #311b52; margin-bottom: 10px;
+    }
+    div[data-testid="stMetric"] {
+        background: #1c0f2e; border: 1px solid #311b52;
+        padding: 10px; border-radius: 14px;
+    }
+</style>
+""",
+    unsafe_allow_html=True,
+)
 
-# --- BARRA LATERAL (CONFIGURACIÓN Y ARCHIVOS) ---
-with st.sidebar:
-  st.header("⚙️ Finca y Parámetros")
-  nombre_finca = st.text_input("Finca:", "Delirio")
-  marco = st.selectbox(
-      "Marco de plantación:",
-      ["9.0 x 9.0 m (143 palmas/ha)", "8.8 x 8.8 m (149 palmas/ha)"],
-  )
-  densidad_teorica = 143 if "9.0" in marco else 149
-  dias_clima = st.slider("Historial Clima (días):", 5, 60, 15)
-
-  st.divider()
-  st.header("📂 Subir Archivos")
-  archivo_kml = st.file_uploader("1. Lotes (.kml)", type=["kml"])
-  archivo_palmas = st.file_uploader(
-      "2. Puntos de Palmas (.kml / .geojson)", type=["kml", "geojson"]
-  )
-  archivo_cyber = st.file_uploader(
-      "3. CyberTracker (.csv / .kml)", type=["csv", "kml"]
-  )
-  archivo_gpx = st.file_uploader(
-      "4. Track A-GPS (.gpx)", type=["gpx"]
-  )
-
-  st.divider()
-  st.header("🛰️ Capa Satelital Sentinel-2")
-  ver_sentinel = st.checkbox("Activar capa NDVI / Histórico", value=False)
-  anio_sat = st.slider("Año histórico:", 2016, 2026, 2025)
-  capa_sat = st.radio(
-      "Índice:", ["Salud Foliar (NDVI)", "Humedad en Copa (NDWI)"]
-  )
-  opacidad_sat = st.slider("Transparencia capa:", 0.1, 1.0, 0.65)
+# Memoria de sesión
+if "marcadas" not in st.session_state:
+  st.session_state.marcadas = []
+if "notas" not in st.session_state:
+  st.session_state.notas = []
 
 @st.cache_data(show_spinner=False)
-def obtener_capa_sentinel(bounds_wgs84, geom_wgs84_json, anio, tipo_capa):
+def obtener_ndvi_sentinel(bounds_wgs84, geom_wgs84_json, anio):
   host_mpc = "planetarycomputer." + "microsoft.com"
   catalog = pystac_client.Client.open(
       f"https://{host_mpc}/api/stac/v1",
       modifier=planetary_computer.sign_inplace,
   )
+  rango = (
+      f"{(datetime.now() - timedelta(days=120)).strftime('%Y-%m-%d')}/{datetime.now().strftime('%Y-%m-%d')}"
+      if anio == "Última limpia"
+      else f"{anio}-01-01/{anio}-12-31"
+  )
   search = catalog.search(
       collections=["sentinel-2-l2a"],
       bbox=bounds_wgs84,
-      datetime=f"{anio}-01-01/{anio}-12-31",
-      query={"eo:cloud_cover": {"lt": 20}},
+      datetime=rango,
+      query={"eo:cloud_cover": {"lt": 25}},
   )
   items = list(search.items())
   if not items:
     return None, None
 
-  mejor_item = sorted(items, key=lambda x: x.properties["eo:cloud_cover"])[0]
-  fecha_img = mejor_item.datetime.strftime("%d/%m/%Y")
+  mejor = (
+      sorted(items, key=lambda x: x.datetime, reverse=True)[0]
+      if anio == "Última limpia"
+      else sorted(items, key=lambda x: x.properties["eo:cloud_cover"])[0]
+  )
+  fecha_img = mejor.datetime.strftime("%d/%m/%Y")
   gdf_clip = gpd.read_file(geom_wgs84_json)
 
-  def leer_banda(nombre_banda):
-    href = mejor_item.assets[nombre_banda].href
-    with rasterio.open(href) as src:
-      gdf_proj = gdf_clip.to_crs(src.crs)
-      out_img, _ = mask(src, gdf_proj.geometry, crop=True)
-      return out_img[0].astype("float32")
+  def leer(b):
+    with rasterio.open(mejor.assets[b].href) as src:
+      out, _ = mask(src, gdf_clip.to_crs(src.crs).geometry, crop=True)
+      return out[0].astype("float32")
 
-  b8 = leer_banda("B08")
-  b_otra = (
-      leer_banda("B04")
-      if tipo_capa == "Salud Foliar (NDVI)"
-      else leer_banda("B11")
-  )
-  denom = b8 + b_otra
-  indice = np.where(denom == 0, np.nan, (b8 - b_otra) / denom)
-  cmap = "RdYlGn" if tipo_capa == "Salud Foliar (NDVI)" else "YlGnBu"
-  vmin, vmax = (0.2, 0.85) if tipo_capa == "Salud Foliar (NDVI)" else (-0.2, 0.45)
-
+  b8, b4 = leer("B08"), leer("B04")
+  ndvi = np.where((b8 + b4) == 0, np.nan, (b8 - b4) / (b8 + b4))
   fig, ax = plt.subplots(figsize=(6, 6), dpi=150)
   ax.axis("off")
-  ax.imshow(indice, cmap=cmap, vmin=vmin, vmax=vmax)
+  ax.imshow(ndvi, cmap="RdYlGn", vmin=0.2, vmax=0.85)
   buf = BytesIO()
   plt.savefig(
       buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True
   )
   plt.close(fig)
-  img_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-  return f"data:image/png;base64,{img_b64}", fecha_img
-
-# --- FLUJO PRINCIPAL ---
-if archivo_kml is not None:
-  gdf_lotes = gpd.read_file(archivo_kml, driver="KML").to_crs(epsg=4326)
-  gdf_metric = gdf_lotes.to_crs(epsg=3857)
-  gdf_lotes["Hectareas"] = (gdf_metric.geometry.area / 10000).round(2)
-  gdf_lotes["lat"] = gdf_lotes.geometry.centroid.y
-  gdf_lotes["lon"] = gdf_lotes.geometry.centroid.x
-  if "Name" not in gdf_lotes.columns:
-    gdf_lotes["Name"] = [f"Lote {i+1}" for i in range(len(gdf_lotes))]
-
-  # --- BARRA SUPERIOR ESTILO MÓVIL (FINCA > LOTE > MARCADAS > CLIMA) ---
-  c_top1, c_top2, c_top3, c_top4 = st.columns([1.4, 1, 1, 1])
-  with c_top1:
-    lista_lotes = ["Todos los lotes"] + gdf_lotes["Name"].tolist()
-    lote_activo = st.selectbox(
-        f"🌴 Finca {nombre_finca} > Lote:", lista_lotes
-    )
-  with c_top2:
-    tipo_marca = st.selectbox(
-        "✏️ Al tocar el mapa marcar:",
-        ["Falla / Espacio vacío", "Palma Enferma (PC)", "Resiembra", "Punto Control"],
-    )
-  with c_top3:
-    st.metric("📍 Marcadas en campo", f"{len(st.session_state.puntos_marcados)}")
-  with c_top4:
-    if st.button("🗑️ Limpiar marcadas", use_container_width=True):
-      st.session_state.puntos_marcados = []
-      st.rerun()
-
-  # Filtrar vista si eligió un lote específico (ej. Lote 15)
-  if lote_activo != "Todos los lotes":
-    gdf_vista = gdf_lotes[gdf_lotes["Name"] == lote_activo]
-    zoom_inicial = 17
-  else:
-    gdf_vista = gdf_lotes
-    zoom_inicial = 15
-
-  centro_mapa = [gdf_vista["lat"].mean(), gdf_vista["lon"].mean()]
-
-  # Consultar Clima rápido del lote activo
-  host_clima = "api." + "open-meteo.com"
-  url_clima = (
-      f"https://{host_clima}/v1/forecast"
-      f"?latitude={round(centro_mapa[0], 5)}&longitude={round(centro_mapa[1], 5)}"
-      "&current=temperature_2m"
-      "&daily=precipitation_sum,et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max"
-      f"&past_days={dias_clima}&forecast_days=1&timezone=auto"
+  return (
+      f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}",
+      fecha_img,
   )
+
+# --- MENÚ INFERIOR DE NAVEGACIÓN (5 MÓDULOS ESTILO APP) ---
+nav = st.radio(
+    "Navegación",
+    ["🗺️ Mapa", "🏡 Fincas", "📊 Módulos", "🚶 Recorrer", "📋 Gerencia"],
+    horizontal=True,
+    label_visibility="collapsed",
+)
+
+# Guardar archivos en memoria de sesión para que no se pierdan al cambiar de pestaña
+if "kml_bytes" not in st.session_state:
+  st.session_state.kml_bytes = None
+if "palmas_bytes" not in st.session_state:
+  st.session_state.palmas_bytes = None
+  st.session_state.palmas_name = ""
+if "gpx_bytes" not in st.session_state:
+  st.session_state.gpx_bytes = None
+if "finca_nombre" not in st.session_state:
+  st.session_state.finca_nombre = "Delirio"
+if "densidad" not in st.session_state:
+  st.session_state.densidad = 143
+
+# ==========================================
+# MÓDULO 2: FINCAS (CARGA SIN BLOQUEOS ANDROID)
+# ==========================================
+if nav == "🏡 Fincas":
+  st.markdown("### 🏡 Gestión de Finca y Capas")
+  st.session_state.finca_nombre = st.text_input(
+      "Nombre de la Finca:", st.session_state.finca_nombre
+  )
+  marco = st.selectbox(
+      "Marco de plantación (Tresbolillo):",
+      ["9.0 x 9.0 m (143 palmas/ha)", "8.8 x 8.8 m (149 palmas/ha)"],
+  )
+  st.session_state.densidad = 143 if "9.0" in marco else 149
+
+  up_kml = st.file_uploader("1. Cargar Polígonos de Lotes (.kml)")
+  if up_kml:
+    st.session_state.kml_bytes = up_kml.getvalue()
+    st.success("✅ Lotes cargados. Toca '🗺️ Mapa' arriba para visualizar.")
+
+  up_palmas = st.file_uploader("2. Cargar Conteo de Palmas (.kml / .geojson)")
+  if up_palmas:
+    st.session_state.palmas_bytes = up_palmas.getvalue()
+    st.session_state.palmas_name = up_palmas.name
+    st.success("✅ Puntos de palmas cargados.")
+
+  up_gpx = st.file_uploader("3. Cargar Canales / Vías / Track A-GPS (.gpx)")
+  if up_gpx:
+    st.session_state.gpx_bytes = up_gpx.getvalue()
+    st.success("✅ Ruta/Canal cargado.")
+
+# Verificar si ya hay un KML cargado
+if st.session_state.kml_bytes is None:
+  if nav != "🏡 Fincas":
+    st.info(
+        "👆 Toca *🏡 Fincas* en la barra superior y sube tu archivo"
+        " *DELIRIO LOTES.kml* para iniciar."
+    )
+  st.stop()
+
+# Procesar KML activo
+gdf_lotes = gpd.read_file(BytesIO(st.session_state.kml_bytes), driver="KML").to_crs(
+    epsg=4326
+)
+gdf_metric = gdf_lotes.to_crs(epsg=3857)
+gdf_lotes["Hectareas"] = (gdf_metric.geometry.area / 10000).round(2)
+gdf_lotes["lat"] = gdf_lotes.geometry.centroid.y
+gdf_lotes["lon"] = gdf_lotes.geometry.centroid.x
+if "Name" not in gdf_lotes.columns:
+  gdf_lotes["Name"] = [f"Lote {i+1}" for i in range(len(gdf_lotes))]
+
+gdf_palmas = None
+if st.session_state.palmas_bytes:
+  if st.session_state.palmas_name.endswith(".kml"):
+    gdf_palmas = gpd.read_file(
+        BytesIO(st.session_state.palmas_bytes), driver="KML"
+    ).to_crs(epsg=4326)
+  else:
+    gdf_palmas = gpd.read_file(BytesIO(st.session_state.palmas_bytes)).to_crs(
+        epsg=4326
+    )
+
+gdf_gpx = None
+metros_linea = 0
+if st.session_state.gpx_bytes:
+  gdf_gpx = gpd.read_file(
+      BytesIO(st.session_state.gpx_bytes), layer="tracks"
+  ).to_crs(epsg=4326)
+  metros_linea = int(round(gdf_gpx.to_crs(epsg=3857).geometry.length.sum()))
+
+# ==========================================
+# MÓDULO 1: MAPA INTERACTIVO ESTILO VITA CAMPO
+# ==========================================
+if nav == "🗺️ Mapa":
+  # Barra superior tipo píldora: Fincas > Delirio > Lote
+  col_p1, col_p2 = st.columns([1.6, 1])
+  with col_p1:
+    st.markdown(
+        f"<div class='pill-header'>🌴 Fincas &gt; {st.session_state.finca_nombre}</div>",
+        unsafe_allow_html=True,
+    )
+    lote_sel = st.selectbox(
+        "Seleccionar Lote",
+        ["Todos"] + gdf_lotes["Name"].tolist(),
+        label_visibility="collapsed",
+    )
+  with col_p2:
+    st.markdown(
+        f"<div class='pill-counter'>📍 {len(st.session_state.marcadas)} marcadas</div>",
+        unsafe_allow_html=True,
+    )
+    accion_toque = st.selectbox(
+        "Al tocar mapa:",
+        ["Marcar Falla", "Marcar Palma Enferma", "Solo Navegar"],
+        label_visibility="collapsed",
+    )
+
+  gdf_foco = (
+      gdf_lotes[gdf_lotes["Name"] == lote_sel]
+      if lote_sel != "Todos"
+      else gdf_lotes
+  )
+  centro = [gdf_foco["lat"].mean(), gdf_foco["lon"].mean()]
+  zoom_lvl = 17 if lote_sel != "Todos" else 15
+
+  # Clima rápido del lote (estilo tarjeta 26° / 24-32°)
+  host_clima = "api." + "open-meteo.com"
   try:
-    resp_c = requests.get(url_clima, timeout=10).json()
-    temp_actual = resp_c.get("current", {}).get("temperature_2m", "--")
-    t_min = resp_c.get("daily", {}).get("temperature_2m_min", ["--"])[-1]
-    t_max = resp_c.get("daily", {}).get("temperature_2m_max", ["--"])[-1]
-    lluvia_acum = sum(
-        filter(None, resp_c.get("daily", {}).get("precipitation_sum", [0])[:-1])
-    )
-    et0_acum = sum(
-        filter(
-            None,
-            resp_c.get("daily", {}).get("et0_fao_evapotranspiration", [0])[:-1],
-        )
-    )
+    rc = requests.get(
+        f"https://{host_clima}/v1/forecast?latitude={round(centro[0],5)}&longitude={round(centro[1],5)}&current=temperature_2m&daily=temperature_2m_min,temperature_2m_max,precipitation_sum&past_days=15&forecast_days=1&timezone=auto",
+        timeout=8,
+    ).json()
+    t_act = round(rc["current"]["temperature_2m"])
+    t_min = round(rc["daily"]["temperature_2m_min"][-1])
+    t_max = round(rc["daily"]["temperature_2m_max"][-1])
+    lluvia_15 = round(sum(filter(None, rc["daily"]["precipitation_sum"][:-1])), 1)
     st.caption(
-        f"🌡️ *Clima en {lote_activo}:* {temp_actual}°C (Mín {t_min}° / Máx"
-        f" {t_max}°) | 💧 *Lluvia ({dias_clima}d):* {lluvia_acum:.1f} mm |"
-        f" ☀️ *ET0:* {et0_acum:.1f} mm | ⚖️ *Balance:*"
-        f" {lluvia_acum - et0_acum:.1f} mm"
+        f"🌡️ *{t_act}°* ({t_min}–{t_max}°) | 💧 Lluvia 15d: *{lluvia_15} mm*"
+        f" | 📐 Área foco: *{gdf_foco['Hectareas'].sum():.2f} Ha*"
     )
   except Exception:
     pass
 
-  # Leer Capas Opcionales
-  gdf_palmas = None
-  if archivo_palmas is not None:
-    gdf_palmas = (
-        gpd.read_file(archivo_palmas, driver="KML").to_crs(epsg=4326)
-        if archivo_palmas.name.endswith(".kml")
-        else gpd.read_file(archivo_palmas).to_crs(epsg=4326)
+  # --- HOJA DE CAPAS (CONTROLES TÁCTILES ESTILO CAPTURA) ---
+  with st.expander("🗂️ Capas, Mapa Base y Satélite", expanded=False):
+    st.markdown("<div class='layer-card'>", unsafe_allow_html=True)
+    mapa_base = st.radio(
+        "MAPA BASE",
+        ["Satélite Google", "Mapa Calles", "Oscuro"],
+        horizontal=True,
     )
+    c_sw1, c_sw2 = st.columns(2)
+    with c_sw1:
+      sw_vigor = st.toggle("🛰️ Vigor del satélite (NDVI)", value=False)
+      anio_vigor = st.selectbox(
+          "Fecha imagen:", ["Última limpia", "2026", "2025", "2024", "2023"]
+      )
+    with c_sw2:
+      sw_palmas = st.toggle(
+          "🌴 Palmas cargadas", value=(gdf_palmas is not None)
+      )
+      sw_vias = st.toggle(
+          f"〰️ Canales y vías ({metros_linea} m)", value=(gdf_gpx is not None)
+      )
+    st.markdown("</div>", unsafe_allow_html=True)
 
-  gdf_cyber = None
-  if archivo_cyber is not None:
-    if archivo_cyber.name.endswith(".kml"):
-      gdf_cyber = gpd.read_file(archivo_cyber, driver="KML").to_crs(epsg=4326)
-    else:
-      df_ct = pd.read_csv(archivo_cyber)
-      col_lat = [c for c in df_ct.columns if "lat" in c.lower()]
-      col_lon = [c for c in df_ct.columns if "lon" in c.lower()]
-      if col_lat and col_lon:
-        gdf_cyber = gpd.GeoDataFrame(
-            df_ct,
-            geometry=gpd.points_from_xy(df_ct[col_lon[0]], df_ct[col_lat[0]]),
-            crs="EPSG:4326",
-        )
+  # Construir Mapa Folium
+  mapa = folium.Map(location=centro, zoom_start=zoom_lvl, max_zoom=21)
 
-  # --- CONSTRUIR MAPA INTERACTIVO CON GOOGLE SATELLITE + GPS + CAPAS ---
-  mapa = folium.Map(
-      location=centro_mapa, zoom_start=zoom_inicial, max_zoom=21
-  )
+  if mapa_base == "Satélite Google":
+    host_g = "mt1." + "google.com"
+    folium.TileLayer(
+        tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
+        attr="Google",
+        max_zoom=21,
+    ).add_to(mapa)
+  elif mapa_base == "Oscuro":
+    folium.TileLayer("CartoDB dark_matter", max_zoom=20).add_to(mapa)
+  else:
+    folium.TileLayer("OpenStreetMap", max_zoom=20).add_to(mapa)
 
-  # 1. Capa Base: Google Satellite Alta Resolución (para ver copas de palma)
-  host_google = "mt1." + "google.com"
-  folium.TileLayer(
-      tiles=f"https://{host_google}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
-      attr="Google Satellite",
-      name="🛰️ Satélite Google (Alta Res.)",
-      max_zoom=21,
-      overlay=False,
-  ).add_to(mapa)
-
-  # 2. Capa Base Alternativa: Esri World Imagery
-  host_esri = "server." + "arcgisonline.com"
-  folium.TileLayer(
-      tiles=f"https://{host_esri}/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}",
-      attr="Esri",
-      name="🌍 Satélite Esri",
-      max_zoom=20,
-      overlay=False,
-  ).add_to(mapa)
-
-  # Botón GPS en vivo en el mapa ("Prender GPS")
+  # Botón Prender GPS en vivo
   LocateControl(
-      auto_start=False,
-      strings={"title": "Activar mi ubicación GPS en campo"},
+      auto_start=False, strings={"title": "Prender GPS"}
   ).add_to(mapa)
 
-  # 3. Capa Sentinel-2 NDVI/NDWI (si está activada)
-  if ver_sentinel:
+  # Herramienta para dibujar canales o vías directamente en pantalla
+  Draw(
+      export=False,
+      draw_options={
+          "polyline": True,
+          "polygon": False,
+          "circle": False,
+          "rectangle": False,
+          "marker": False,
+          "circlemarker": False,
+      },
+  ).add_to(mapa)
+
+  # Capa Vigor NDVI si el interruptor está encendido
+  if sw_vigor:
     bounds = tuple(gdf_lotes.total_bounds)
-    img_url, fecha_captura = obtener_capa_sentinel(
-        bounds, gdf_lotes[["geometry"]].to_json(), anio_sat, capa_sat
+    img_ndvi, f_ndvi = obtener_ndvi_sentinel(
+        bounds, gdf_lotes[["geometry"]].to_json(), anio_vigor
     )
-    if img_url:
+    if img_ndvi:
       folium.raster_layers.ImageOverlay(
-          image=img_url,
+          image=img_ndvi,
           bounds=[[bounds[1], bounds[0]], [bounds[3], bounds[2]]],
-          opacity=opacidad_sat,
-          name=f"📊 {capa_sat} ({fecha_captura})",
-          show=True,
+          opacity=0.65,
       ).add_to(mapa)
 
-  # 4. Capa Polígonos de Lotes
-  capa_lotes_fg = folium.FeatureGroup(name="🟩 Lotes KML", show=True)
-  for idx, row in gdf_lotes.iterrows():
-    es_seleccionado = row["Name"] == lote_activo
+  # Polígonos de Lotes (borde verde neón estilo Vita Campo)
+  for _, row in gdf_lotes.iterrows():
+    es_sel = row["Name"] == lote_sel
     folium.GeoJson(
         row.geometry,
-        style_function=lambda x, sel=es_seleccionado: {
+        style_function=lambda x, s=es_sel: {
             "fillColor": "none",
-            "color": "#00e676" if sel else "#00e5ff",
-            "weight": 3.5 if sel else 2,
+            "color": "#00e676" if s else "#69f0ae",
+            "weight": 3.5 if s else 2,
         },
         tooltip=f"{row['Name']} ({row['Hectareas']} Ha)",
-    ).add_to(capa_lotes_fg)
-  capa_lotes_fg.add_to(mapa)
+    ).add_to(mapa)
 
-  # 5. Capa Palmas Inventariadas (si se subió archivo)
-  if gdf_palmas is not None:
-    capa_palmas_fg = folium.FeatureGroup(
-        name=f"🌴 Palmas ({len(gdf_palmas)})", show=True
-    )
+  # Capa Palmas
+  if sw_palmas and gdf_palmas is not None:
     for _, pt in gdf_palmas.iterrows():
       g = pt.geometry.centroid if pt.geometry.geom_type != "Point" else pt.geometry
       folium.CircleMarker(
           location=[g.y, g.x],
           radius=2.5,
-          color="#76ff03",
+          color="#00e676",
           fill=True,
-          fill_opacity=0.8,
-      ).add_to(capa_palmas_fg)
-    capa_palmas_fg.add_to(mapa)
+          fill_opacity=0.9,
+      ).add_to(mapa)
 
-  # 6. Capa Puntos Marcados en Vivo por el Usuario
-  if st.session_state.puntos_marcados:
-    capa_marcadas_fg = folium.FeatureGroup(
-        name=f"📍 Marcadas ({len(st.session_state.puntos_marcados)})", show=True
-    )
-    for m in st.session_state.puntos_marcados:
-      folium.CircleMarker(
-          location=[m["Latitud"], m["Longitud"]],
-          radius=5,
-          color="#ffea00",
-          fill=True,
-          fill_color="#ff3d00",
-          fill_opacity=0.95,
-          tooltip=f"{m['Tipo']} ({m['Lote']})",
-      ).add_to(capa_marcadas_fg)
-    capa_marcadas_fg.add_to(mapa)
-
-  # 7. Capa CyberTracker y A-GPS Tracker
-  if gdf_cyber is not None:
-    capa_ct_fg = folium.FeatureGroup(
-        name=f"🔴 CyberTracker ({len(gdf_cyber)})", show=True
-    )
-    for _, pt in gdf_cyber.iterrows():
-      g = pt.geometry.centroid if pt.geometry.geom_type != "Point" else pt.geometry
-      folium.CircleMarker(
-          location=[g.y, g.x], radius=5, color="#ff1744", fill=True
-      ).add_to(capa_ct_fg)
-    capa_ct_fg.add_to(mapa)
-
-  if archivo_gpx is not None:
-    archivo_gpx.seek(0)
-    gdf_gpx = gpd.read_file(archivo_gpx, layer="tracks")
-    capa_gpx_fg = folium.FeatureGroup(name="🔵 Track A-GPS", show=True)
+  # Capa Canales y Vías (GPX)
+  if sw_vias and gdf_gpx is not None:
     folium.GeoJson(
-        gdf_gpx, style_function=lambda x: {"color": "#7c4dff", "weight": 4}
-    ).add_to(capa_gpx_fg)
-    capa_gpx_fg.add_to(mapa)
+        gdf_gpx,
+        style_function=lambda x: {
+            "color": "#7c4dff",
+            "weight": 4,
+            "dashArray": "8, 6",
+        },
+        tooltip=f"Canal / Vía ({metros_linea} m)",
+    ).add_to(mapa)
 
-  # Botón de Control de Capas arriba a la derecha del mapa
-  folium.LayerControl(collapsed=True).add_to(mapa)
+  # Puntos marcados por el usuario
+  for m in st.session_state.marcadas:
+    folium.CircleMarker(
+        location=[m["Lat"], m["Lon"]],
+        radius=5,
+        color="#ffffff",
+        fill=True,
+        fill_color="#00e5ff" if "Falla" in m["Tipo"] else "#ff1744",
+        fill_opacity=1.0,
+        tooltip=f"{m['Tipo']} ({m['Lote']})",
+    ).add_to(mapa)
 
-  # Renderizar mapa y capturar clics/toques en pantalla
-  salida_mapa = st_folium(mapa, width=1200, height=560)
+  salida = st_folium(mapa, width=900, height=520)
 
-  if salida_mapa and salida_mapa.get("last_clicked"):
-    clic = salida_mapa["last_clicked"]
-    nuevo_punto = {
-        "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "Finca": nombre_finca,
-        "Lote": lote_activo,
-        "Tipo": tipo_marca,
-        "Latitud": round(clic["lat"], 6),
-        "Longitud": round(clic["lng"], 6),
+  if (
+      salida
+      and salida.get("last_clicked")
+      and accion_toque != "Solo Navegar"
+  ):
+    c = salida["last_clicked"]
+    nuevo = {
+        "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "Lote": lote_sel,
+        "Tipo": accion_toque,
+        "Lat": round(c["lat"], 6),
+        "Lon": round(c["lng"], 6),
     }
-    # Evitar duplicados si no se movió el clic
     if (
-        not st.session_state.puntos_marcados
-        or st.session_state.puntos_marcados[-1]["Latitud"]
-        != nuevo_punto["Latitud"]
+        not st.session_state.marcadas
+        or st.session_state.marcadas[-1]["Lat"] != nuevo["Lat"]
     ):
-      st.session_state.puntos_marcados.append(nuevo_punto)
+      st.session_state.marcadas.append(nuevo)
       st.rerun()
 
-  # --- SECCIÓN INFERIOR: REFERENCIAS, EXPORTACIÓN Y REPORTE GERENCIAL ---
-  with st.expander("📊 Ver Reporte Gerencial, Puntos Marcados y Descargas"):
-    if st.session_state.puntos_marcados:
-      st.subheader("📍 Puntos marcados en campo")
-      df_marcadas = pd.DataFrame(st.session_state.puntos_marcados)
-      st.dataframe(df_marcadas, use_container_width=True)
-      st.download_button(
-          "📥 Descargar Puntos Marcados (CSV para QGIS / Excel)",
-          df_marcadas.to_csv(index=False).encode("utf-8"),
-          f"Marcadas_{nombre_finca}.csv",
-          "text/csv",
+# ==========================================
+# MÓDULO 3: MÓDULOS (CLIMA Y BALANCE HÍDRICO)
+# ==========================================
+elif nav == "📊 Módulos":
+  st.markdown(f"### 📊 Balance Hídrico y Clima — {st.session_state.finca_nombre}")
+  dias = st.slider("Ventana de días:", 5, 60, 15)
+  datos_c = []
+  host_clima = "api." + "open-meteo.com"
+  for _, row in gdf_lotes.iterrows():
+    url = (
+        f"https://{host_clima}/v1/forecast?latitude={round(row['lat'],5)}&longitude={round(row['lon'],5)}"
+        f"&daily=precipitation_sum,et0_fao_evapotranspiration&past_days={dias}&forecast_days=1&timezone=auto"
+    )
+    try:
+      r = requests.get(url, timeout=10).json()
+      ll = sum(filter(None, r["daily"]["precipitation_sum"][:-1]))
+      et = sum(filter(None, r["daily"]["et0_fao_evapotranspiration"][:-1]))
+    except Exception:
+      ll, et = 0.0, 0.0
+    datos_c.append({
+        "Lote": row["Name"],
+        "Ha": row["Hectareas"],
+        "Lluvia (mm)": round(ll, 1),
+        "ET0 (mm)": round(et, 1),
+        "Balance (mm)": round(ll - et, 1),
+    })
+  st.dataframe(pd.DataFrame(datos_c), use_container_width=True)
+
+# ==========================================
+# MÓDULO 4: RECORRER (MARCADAS Y NOTAS DE CAMPO)
+# ==========================================
+elif nav == "🚶 Recorrer":
+  st.markdown("### 🚶 Registros de Campo y Notas")
+  c1, c2 = st.columns([3, 1])
+  with c1:
+    txt_nota = st.text_input("Escribir nota rápida de lote:")
+  with c2:
+    if st.button("+ Nueva Nota") and txt_nota:
+      st.session_state.notas.append(
+          {"Hora": datetime.now().strftime("%H:%M"), "Nota": txt_nota}
       )
 
-    st.subheader("📋 Resumen Gerencial por Lote")
-    resumen = []
-    for idx, row in gdf_lotes.iterrows():
-      ha = row["Hectareas"]
-      teoricas = int(round(ha * densidad_teorica))
-      reales = (
-          int(gdf_palmas.within(row.geometry).sum())
-          if gdf_palmas is not None
-          else teoricas
+  if st.session_state.notas:
+    st.table(pd.DataFrame(st.session_state.notas))
+
+  if st.session_state.marcadas:
+    df_m = pd.DataFrame(st.session_state.marcadas)
+    st.dataframe(df_m, use_container_width=True)
+    col_b1, col_b2 = st.columns(2)
+    with col_b1:
+      st.download_button(
+          "📥 Exportar Marcadas (CSV)",
+          df_m.to_csv(index=False).encode("utf-8"),
+          "Marcadas_Campo.csv",
+          "text/csv",
       )
-      resumen.append({
-          "Lote": row["Name"],
-          "Área (Ha)": ha,
-          "Palmas Teóricas": teoricas,
-          "Palmas Reales": reales,
-          "Fallas": max(0, teoricas - reales),
-      })
-    df_res = pd.DataFrame(resumen)
-    st.dataframe(df_res, use_container_width=True)
-    st.download_button(
-        "📥 Descargar Reporte Gerencial (CSV)",
-        df_res.to_csv(index=False).encode("utf-8"),
-        f"Reporte_Gerencial_{nombre_finca}.csv",
-        "text/csv",
+    with col_b2:
+      if st.button("🗑️ Borrar Todas las Marcadas"):
+        st.session_state.marcadas = []
+        st.rerun()
+  else:
+    st.info("Toca sobre las palmas o fallas en el *Mapa* para registrar puntos.")
+
+# ==========================================
+# MÓDULO 5: GERENCIA (INFORME EJECUTIVO)
+# ==========================================
+elif nav == "📋 Gerencia":
+  st.markdown(f"### 📋 Informe Gerencial — {st.session_state.finca_nombre}")
+  res = []
+  for _, row in gdf_lotes.iterrows():
+    ha = row["Hectareas"]
+    teo = int(round(ha * st.session_state.densidad))
+    reales = (
+        int(gdf_palmas.within(row.geometry).sum())
+        if gdf_palmas is not None
+        else teo
     )
-else:
-  st.info(
-      "👈 Toca la flecha arriba a la izquierda (>) y sube tu archivo"
-      " *DELIRIO LOTES.kml* para comenzar."
+    res.append({
+        "Lote": row["Name"],
+        "Área (Ha)": ha,
+        "Palmas Teóricas": teo,
+        "Palmas Reales": reales,
+        "Fallas": max(0, teo - reales),
+    })
+  df_g = pd.DataFrame(res)
+  st.dataframe(df_g, use_container_width=True)
+  st.download_button(
+      "📥 Descargar Reporte Gerencial (CSV)",
+      df_g.to_csv(index=False).encode("utf-8"),
+      f"Gerencia_{st.session_state.finca_nombre}.csv",
+      "text/csv",
   )
