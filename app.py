@@ -1109,16 +1109,58 @@ if col_der_panel is not None:
                         else:
                             st.info("Sin palmas registradas.")
 
-                elif p_act == "Conteo":
-                    dist_s = st.number_input("Distancia siembra (m):", 6.0, 12.0, 9.0, 0.5)
-                    if geom_lote_act is not None and st.button("⚡ Generar Tresbolillo", type="primary", use_container_width=True):
-                        st.session_state.palmas_db.extend(generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_s))
-                        st.rerun()
-                    up_k_pts = st.file_uploader("Importar KML de puntos:", type=["kml"], key="k_pts_lat")
-                    if up_k_pts and st.button("📥 Extraer Palmas KML", use_container_width=True):
-                        txt_k = up_k_pts.getvalue().decode("utf-8", errors="ignore")
-                        st.session_state.palmas_db.extend(contar_palmas_desde_kml_puntos(txt_k, finca_sel, lote_sel, geom_lote_act))
-                        st.rerun()
+                                elif p_act == "Conteo":
+                    modo_ia = st.radio(
+                        "Motor de conteo:",
+                        ["🤖 IA Detección de Cogollos", "📐 Malla Tresbolillo"],
+                        horizontal=True,
+                    )
+                    reemplazar_ant = st.checkbox("Reemplazar conteo anterior del lote", value=True)
+
+                    if modo_ia == "🤖 IA Detección de Cogollos":
+                        st.caption("Detecta automáticamente el centro (cogollo) de cada palma dentro del polígono.")
+                        dist_min_ia = st.slider("Separación mínima entre copas (m):", 5.0, 10.0, 6.8, 0.2)
+                        sens_ia = st.slider("Sensibilidad de detección:", 0.15, 0.75, 0.38, 0.05)
+
+                        if geom_lote_act is not None and st.button("🤖 Contar Cogollos con IA", type="primary", use_container_width=True):
+                            with st.spinner("Analizando copas y cogollos con IA..."):
+                                if reemplazar_ant:
+                                    st.session_state.palmas_db = [
+                                        p for p in st.session_state.palmas_db
+                                        if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
+                                    ]
+                                nuevos_ia = detectar_cogollos_ia_satelite(
+                                    geom_lote_act, finca_sel, lote_sel, dist_min_ia, sens_ia
+                                )
+                                st.session_state.palmas_db.extend(nuevos_ia)
+                                st.success(f"✅ IA detectó {len(nuevos_ia):,} palmas.")
+                                st.rerun()
+                    else:
+                        ancla_actual = st.session_state.punto_pendiente or st.session_state.ultimo_clic
+                        dist_s = st.number_input("Distancia siembra (m):", 6.0, 12.0, 8.8, 0.1)
+                        ang_s = st.slider("Ángulo de hileras (°):", -90, 90, 0, 1)
+                        if geom_lote_act is not None and st.button("⚡ Generar Tresbolillo", type="primary", use_container_width=True):
+                            if reemplazar_ant:
+                                st.session_state.palmas_db = [
+                                    p for p in st.session_state.palmas_db
+                                    if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
+                                ]
+                            nuevos_pts = generar_conteo_tresbolillo_kml(
+                                geom_lote_act, finca_sel, lote_sel, dist_s, ancla_actual, ang_s
+                            )
+                            st.session_state.palmas_db.extend(nuevos_pts)
+                            st.session_state.punto_pendiente = None
+                            st.rerun()
+
+                    if palmas_lote:
+                        df_lote_kml = pd.DataFrame(palmas_lote)
+                        st.download_button(
+                            f"🌍 Descargar KML ({len(palmas_lote):,} palmas)",
+                            exportar_a_kml(df_lote_kml, f"{finca_sel}_{lote_sel}").encode("utf-8"),
+                            f"Palmas_{finca_sel}_{lote_sel}.kml",
+                            "application/vnd.google-earth.kml+xml",
+                            use_container_width=True,
+                        )
 
                 elif p_act == "Sanidad":
                     plaga_sel = st.selectbox("Novedad:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo", "Defoliador"])
