@@ -19,7 +19,7 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma Pro v9.0",
+    page_title="AgroPalma Pro v11.0",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -34,6 +34,10 @@ st.markdown(
         background: #1f1135; border: 1.5px solid #7c4dff; border-radius: 18px;
         padding: 6px 14px; font-size: 15px; font-weight: bold; color: #ffffff;
         display: inline-block; margin-bottom: 6px;
+    }
+    .sync-ok {
+        background: #112921; border: 1px solid #00e676; border-radius: 10px;
+        padding: 4px 12px; font-size: 12px; color: #b9f6ca; display: inline-block;
     }
     .alert-card {
         background: #2b1224; border: 1.5px solid #ff5252; border-radius: 14px;
@@ -60,7 +64,60 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- LECTOR UNIVERSAL DE KML (CON O SIN NAMESPACE) ---
+# --- CONEXIÓN A NUBE GITHUB (SINCRONIZACIÓN PC <-> TELÉFONO) ---
+GH_TOKEN = st.secrets.get("GITHUB_TOKEN", "")
+GH_REPO = st.secrets.get("GITHUB_REPO", "andruxporras170-tech/agropalma-pro")
+ARCHIVO_NUBE = "base_datos_agropalma.json"
+
+def cargar_desde_nube():
+  if not GH_TOKEN:
+    return None
+  url = f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
+  headers = {"Authorization": f"token {GH_TOKEN}"}
+  try:
+    r = requests.get(url, headers=headers, timeout=12)
+    if r.status_code == 200:
+      contenido_b64 = r.json()["content"]
+      return json.loads(base64.b64decode(contenido_b64).decode("utf-8"))
+  except Exception:
+    pass
+  return None
+
+def guardar_en_nube():
+  if not GH_TOKEN:
+    st.error("⚠️ Configura GITHUB_TOKEN en Settings > Secrets de Streamlit.")
+    return False
+  url = f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
+  headers = {
+      "Authorization": f"token {GH_TOKEN}",
+      "Accept": "application/vnd.github.v3+json",
+  }
+  sha = None
+  r_get = requests.get(url, headers=headers, timeout=10)
+  if r_get.status_code == 200:
+    sha = r_get.json().get("sha")
+
+  payload_datos = {
+      "ultima_actualizacion": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+      "fincas_db": st.session_state.fincas_db,
+      "palmas_db": st.session_state.palmas_db,
+      "casos_sanidad": st.session_state.casos_sanidad,
+      "linea_actual": st.session_state.linea_actual,
+  }
+  contenido_str = json.dumps(payload_datos, ensure_ascii=False)
+  contenido_b64 = base64.b64encode(contenido_str.encode("utf-8")).decode("utf-8")
+
+  body = {
+      "message": f"Sync AgroPalma ({datetime.now().strftime('%d/%m %H:%M')})",
+      "content": contenido_b64,
+  }
+  if sha:
+    body["sha"] = sha
+
+  r_put = requests.put(url, headers=headers, json=body, timeout=20)
+  return r_put.status_code in [200, 201]
+
+# --- LECTOR UNIVERSAL DE KML ---
 def leer_kml_completo(kml_texto):
   root = ET.fromstring(kml_texto)
   filas = []
@@ -93,22 +150,97 @@ def leer_kml_completo(kml_texto):
   gdf["lon"] = gdf.geometry.centroid.x
   return gdf
 
-# --- GENERADORES DE EXPORTACIÓN MULTI-APLICACIÓN ---
+# --- IMPORTADOR NATIVO DE CSV DE VITAIA / VITA CAMPO ---
+def importar_csv_vitaia(df_csv, incluir_quitadas=False):
+  nuevas_palmas = []
+  nuevos_casos = []
+  for _, r in df_csv.iterrows():
+    origen = str(r.get("origen", "")).strip()
+    if not incluir_quitadas and origen.lower() == "quitada":
+      continue
+
+    linea = int(r.get("linea", 1))
+    palma_num = str(r.get("palma", "")).strip()
+    estado_raw = str(r.get("estado", "Sana")).strip()
+    caso_raw = str(r.get("caso", "")).strip()
+    if caso_raw == "nan":
+      caso_raw = ""
+
+    finca_csv = str(r.get("finca", "Finca")).replace("LOTES", "").strip()
+    lote_csv = str(r.get("lote", "Lote 1")).strip()
+    lat = round(float(r["latitude"]), 7)
+    lon = round(float(r["longitude"]), 7)
+    fecha_rev = str(r.get("ultima_revision", ""))
+    if fecha_rev == "nan" or not fecha_rev:
+      fecha_rev = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    nuevas_palmas.append({
+        "Codigo": f"{linea}·{palma_num}",
+        "Finca": finca_csv,
+        "Lote": lote_csv,
+        "Linea": linea,
+        "Numero": palma_num,
+        "Estado": estado_raw,
+        "Caso": caso_raw,
+        "Origen": origen,
+        "Lat": lat,
+        "Lon": lon,
+        "Fecha": fecha_rev,
+    })
+
+    if caso_raw:
+      nuevos_casos.append({
+          "Fecha": fecha_rev,
+          "Finca": finca_csv,
+          "Lote": lote_csv,
+          "Evento": f"{caso_raw} (Palma L{linea}·{palma_num})",
+      })
+
+  return nuevas_palmas, nuevos_casos
+
+# --- EXPORTADORES MULTI-APLICACIÓN (INCLUYE FORMATO VITAIA CSV) ---
+def exportar_formato_vitaia(df_puntos):
+  filas_v = []
+  for idx, r in df_puntos.iterrows():
+    est = r["Estado"]
+    cod_v = (
+        "SANA"
+        if est == "Sana"
+        else ("FALLA" if est == "Falla" else ("RESI" if est == "Resiembra" else "CONF"))
+    )
+    caso_v = r.get("Caso", "")
+    filas_v.append({
+        "longitude": r["Lon"],
+        "latitude": r["Lat"],
+        "id": idx + 1,
+        "linea": r["Linea"],
+        "palma": r["Numero"],
+        "codigo": cod_v,
+        "estado": est,
+        "cuenta_labor": "No" if est in ["Falla", "Por confirmar"] else "Sí",
+        "origen": r.get("Origen", "Agregada"),
+        "revision": "Con novedad" if caso_v else "Sin revisar",
+        "caso": caso_v,
+        "seguimiento": "Abierto" if caso_v else "",
+        "ultima_revision": r["Fecha"],
+        "inventario": "",
+        "finca": r["Finca"],
+        "lote": r["Lote"],
+    })
+  return pd.DataFrame(filas_v).to_csv(index=False)
+
 def exportar_a_kml(df_puntos, nombre_finca):
   placemarks = []
   for _, r in df_puntos.iterrows():
     placemarks.append(f"""
     <Placemark>
       <name>L{r['Codigo']} ({r['Estado']})</name>
-      <description>Finca: {r['Finca']} | Lote: {r['Lote']} | Línea: {r['Linea']} | Palma: {r['Numero']} | Estado: {r['Estado']} | Fecha: {r['Fecha']}</description>
+      <description>Finca: {r['Finca']} | Lote: {r['Lote']} | Línea: {r['Linea']} | Palma: {r['Numero']} | Estado: {r['Estado']} | Caso: {r.get('Caso', '')}</description>
       <Point><coordinates>{r['Lon']},{r['Lat']},0</coordinates></Point>
     </Placemark>""")
   return f"""<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://opengis.net">
-<Document>
-  <name>Censo_{nombre_finca}</name>
-  {''.join(placemarks)}
-</Document>
+<Document><name>Censo_{nombre_finca}</name>{''.join(placemarks)}</Document>
 </kml>"""
 
 def exportar_a_gpx(df_puntos, nombre_finca):
@@ -120,10 +252,7 @@ def exportar_a_gpx(df_puntos, nombre_finca):
     <desc>Finca {r['Finca']} - Lote {r['Lote']} ({r['Fecha']})</desc>
   </wpt>""")
   return f"""<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="AgroPalma Pro">
-  <metadata><name>Censo_{nombre_finca}</name></metadata>
-  {''.join(wpts)}
-</gpx>"""
+<gpx version="1.1" creator="AgroPalma Pro"><metadata><name>Censo_{nombre_finca}</name></metadata>{''.join(wpts)}</gpx>"""
 
 def exportar_a_geojson(df_puntos):
   gdf_out = gpd.GeoDataFrame(
@@ -133,17 +262,25 @@ def exportar_a_geojson(df_puntos):
   )
   return gdf_out.to_json()
 
-# --- INICIALIZAR MEMORIA DE SESIÓN LIMPIA ---
-if "fincas_db" not in st.session_state:
-  st.session_state.fincas_db = {}
-if "palmas_db" not in st.session_state:
-  st.session_state.palmas_db = []
-if "casos_sanidad" not in st.session_state:
-  st.session_state.casos_sanidad = []
+# --- CARGA AUTOMÁTICA DESDE LA NUBE AL ABRIR PC O TELÉFONO ---
+if "nube_cargada" not in st.session_state:
+  datos_nube = cargar_desde_nube()
+  if datos_nube:
+    st.session_state.fincas_db = datos_nube.get("fincas_db", {})
+    st.session_state.palmas_db = datos_nube.get("palmas_db", [])
+    st.session_state.casos_sanidad = datos_nube.get("casos_sanidad", [])
+    st.session_state.linea_actual = datos_nube.get("linea_actual", 1)
+    st.session_state.ultima_sync = datos_nube.get("ultima_actualizacion", "")
+  else:
+    st.session_state.fincas_db = {}
+    st.session_state.palmas_db = []
+    st.session_state.casos_sanidad = []
+    st.session_state.linea_actual = 1
+    st.session_state.ultima_sync = "Sin sincronizar"
+  st.session_state.nube_cargada = True
+
 if "tracks_gpx" not in st.session_state:
   st.session_state.tracks_gpx = []
-if "linea_actual" not in st.session_state:
-  st.session_state.linea_actual = 1
 if "punto_pendiente" not in st.session_state:
   st.session_state.punto_pendiente = None
 if "ultimo_clic" not in st.session_state:
@@ -155,7 +292,6 @@ if "lote_previo" not in st.session_state:
 if "densidad" not in st.session_state:
   st.session_state.densidad = 143
 
-# Callbacks estables para formulario de marcado
 def restar_linea():
   if st.session_state.linea_actual > 1:
     st.session_state.linea_actual -= 1
@@ -166,17 +302,19 @@ def sumar_linea():
 def cancelar_marca():
   st.session_state.punto_pendiente = None
 
-def guardar_palma(finca, lote, linea, num, estado, lat, lon):
+def guardar_palma(finca, lote, linea, num, estado, caso, lat, lon):
   st.session_state.palmas_db.append({
       "Codigo": f"{linea}·{num}",
       "Finca": finca,
       "Lote": lote,
       "Linea": linea,
-      "Numero": num,
+      "Numero": str(num),
       "Estado": estado,
-      "Lat": round(lat, 6),
-      "Lon": round(lon, 6),
-      "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
+      "Caso": caso,
+      "Origen": "Agregada",
+      "Lat": round(lat, 7),
+      "Lon": round(lon, 7),
+      "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
   })
   st.session_state.foco_mapa = [lat, lon]
   st.session_state.punto_pendiente = None
@@ -252,29 +390,40 @@ def obtener_suelo(lat, lon):
   except Exception:
     return {"pH": 5.6, "Arcilla": 31.0, "Arena": 39.0, "CO": 18.0}
 
-# --- BARRA DE NAVEGACIÓN ---
-nav = st.radio(
-    "Navegación",
-    ["🏡 Fincas", "🗺️ Mapa", "🎛️ Módulos", "📋 Guardar / Exportar"],
-    horizontal=True,
-    label_visibility="collapsed",
-)
+# --- BARRA SUPERIOR DE SINCRONIZACIÓN Y NAVEGACIÓN ---
+c_nav, c_sync = st.columns([2.5, 1])
+with c_nav:
+  nav = st.radio(
+      "Navegación",
+      ["🗺️ Mapa", "🏡 Fincas", "🎛️ Módulos", "📋 Guardar / Exportar"],
+      horizontal=True,
+      label_visibility="collapsed",
+  )
+with c_sync:
+  if st.button("☁️ Guardar en Nube", use_container_width=True):
+    with st.spinner("Sincronizando PC ↔️ Teléfono..."):
+      if guardar_en_nube():
+        st.session_state.ultima_sync = datetime.now().strftime("%d/%m %H:%M")
+        st.toast("✅ ¡Sincronizado en la nube! Ya está visible en tu teléfono.")
 
 # ==============================================================================
-# 1. PANTALLA FINCAS (CARGA PROPIA DE KML O REANUDAR PROYECTO GUARDADO)
+# 1. PANTALLA FINCAS (IMPORTAR KML + IMPORTAR CSV DE VITAIA)
 # ==============================================================================
 if nav == "🏡 Fincas":
-  st.markdown("### 🌴 Gestión de Fincas y Proyectos")
+  st.markdown("### 🌴 Fincas y Censos Sincronizados")
+  st.markdown(
+      f"<div class='sync-ok'>☁️ Última sincronización: {st.session_state.ultima_sync} | Palmas en memoria: {len(st.session_state.palmas_db):,}</div>",
+      unsafe_allow_html=True,
+  )
 
-  t1, t2, t3 = st.tabs([
-      "📂 Cargar KML",
-      "📋 Pegar Texto KML (Móvil)",
-      "🔄 Reanudar Trabajo (.json)",
+  tab_k, tab_v = st.tabs([
+      "1️⃣ Cargar Polígonos de Lotes (.kml)",
+      "2️⃣ Importar Palmas desde VitaIA (.csv)",
   ])
 
-  with t1:
+  with tab_k:
     archivos_kml = st.file_uploader(
-        "Selecciona uno o varios archivos .kml de tus fincas:",
+        "Sube tus archivos .kml (ej. DELIRIO LOTES.kml, TRINIDAD LOTES.kml):",
         accept_multiple_files=True,
     )
     if archivos_kml:
@@ -288,36 +437,37 @@ if nav == "🏡 Fincas":
         st.session_state.fincas_db[nom] = f.getvalue().decode(
             "utf-8", errors="ignore"
         )
-      st.success(
-          f"✅ {len(archivos_kml)} finca(s) cargada(s). Ve a *🗺️ Mapa* para"
-          " trabajar."
-      )
+      with st.spinner("Guardando KML en la nube..."):
+        if guardar_en_nube():
+          st.success(
+              f"✅ {len(archivos_kml)} finca(s) guardada(s) en la nube y listas"
+              " en tu teléfono."
+          )
 
-  with t2:
-    nom_nueva = st.text_input("Nombre de la finca:", "Delirio")
-    txt_kml = st.text_area(
-        "Si tu teléfono restringe el archivo .kml, abre el archivo con un"
-        " editor de texto, copia todo y pégalo aquí:",
-        height=130,
+  with tab_v:
+    st.info(
+        "💡 Sube aquí el archivo .csv exportado de *VitaIA / Vita Campo*"
+        " (con columnas `longitude, latitude, linea, palma, estado, finca,"
+        " lote`). Se filtran automáticamente las palmas marcadas como"
+        " Quitada."
     )
-    if st.button("Cargar Finca desde Texto") and txt_kml.strip():
-      st.session_state.fincas_db[nom_nueva] = txt_kml
-      st.success(f"✅ Finca '{nom_nueva}' cargada correctamente.")
-
-  with t3:
-    up_proj = st.file_uploader(
-        "Sube tu archivo de respaldo 'Proyecto_AgroPalma.json' para recuperar"
-        " tus lotes, palmas censadas y sanidad:"
+    up_vita = st.file_uploader(
+        "Seleccionar CSV de palmas VitaIA:", accept_multiple_files=True
     )
-    if up_proj and st.button("Restaurar Trabajo Guardado"):
-      data_p = json.loads(up_proj.getvalue().decode("utf-8"))
-      st.session_state.fincas_db = data_p.get("fincas_db", {})
-      st.session_state.palmas_db = data_p.get("palmas_db", [])
-      st.session_state.casos_sanidad = data_p.get("casos_sanidad", [])
-      st.session_state.linea_actual = data_p.get("linea_actual", 1)
+    incluir_q = st.checkbox("Incluir puntos marcados como 'Quitada'", value=False)
+    if up_vita and st.button("📥 Importar Palmas y Sincronizar en Nube", type="primary"):
+      total_importadas = 0
+      for fv in up_vita:
+        df_v = pd.read_csv(fv)
+        p_nuevas, c_nuevos = importar_csv_vitaia(df_v, incluir_quitadas=incluir_q)
+        st.session_state.palmas_db.extend(p_nuevas)
+        st.session_state.casos_sanidad.extend(c_nuevos)
+        total_importadas += len(p_nuevas)
+      with st.spinner("Guardando inventario de palmas en la nube..."):
+        guardar_en_nube()
       st.success(
-          f"✅ Proyecto restaurado ({len(st.session_state.palmas_db)} palmas"
-          " recuperadas)."
+          f"✅ ¡{total_importadas:,} palmas importadas y sincronizadas! Ve a"
+          " *🗺️ Mapa* para verlas."
       )
 
   if st.session_state.fincas_db:
@@ -374,59 +524,105 @@ if nav == "🏡 Fincas":
 
       st_folium(mapa_f, width=1000, height=360, key="mapa_fincas_general")
       k1, k2, k3 = st.columns(3)
-      k1.metric("Fincas Activas", f"{len(df_fincas)}")
+      k1.metric("Fincas en Nube", f"{len(df_fincas)}")
       k2.metric("Total Lotes", f"{df_fincas['Lotes'].sum()}")
       k3.metric("Superficie Total", f"{df_fincas['Hectáreas'].sum():.1f} ha")
   else:
     st.info(
-        "👆 Carga un archivo *.kml* (o restaura un respaldo *.json*) para"
-        " comenzar."
+        "👆 Sube tu archivo *.kml* de lotes (y opcionalmente tu *.csv* de"
+        " VitaIA) para guardarlos en la nube."
     )
   st.stop()
 
-# Validar que exista al menos una finca cargada por el usuario
-if not st.session_state.fincas_db:
+# Validar que existan fincas o palmas cargadas
+fincas_disponibles = list(st.session_state.fincas_db.keys())
+if not fincas_disponibles and st.session_state.palmas_db:
+  fincas_disponibles = sorted(
+      list(set(p["Finca"] for p in st.session_state.palmas_db))
+  )
+
+if not fincas_disponibles:
   st.warning(
-      "👈 Ve primero a *🏡 Fincas* para cargar tu archivo *.kml* o"
-      " restaurar tu proyecto."
+      "👈 Ve a *🏡 Fincas, sube tu *.kml** (o tu *.csv* de VitaIA) una"
+      " vez y quedará guardado para siempre en tu teléfono y computadora."
   )
   st.stop()
 
 # --- SELECTORES SUPERIORES ---
-fincas_lista = list(st.session_state.fincas_db.keys())
 c_top1, c_top2, c_top3 = st.columns([1.2, 1.2, 1])
 with c_top1:
-  finca_sel = st.selectbox("🌴 Finca:", fincas_lista)
+  finca_sel = st.selectbox("🌴 Finca:", fincas_disponibles)
 
-gdf_lotes = leer_kml_completo(st.session_state.fincas_db[finca_sel])
+tiene_kml = finca_sel in st.session_state.fincas_db
+if tiene_kml:
+  gdf_lotes = leer_kml_completo(st.session_state.fincas_db[finca_sel])
+  lista_lotes = gdf_lotes["Name"].tolist()
+else:
+  gdf_lotes = gpd.GeoDataFrame()
+  lista_lotes = sorted(
+      list(
+          set(
+              p["Lote"]
+              for p in st.session_state.palmas_db
+              if p["Finca"] == finca_sel
+          )
+      )
+  )
 
 with c_top2:
-  lote_sel = st.selectbox("📍 Lote:", gdf_lotes["Name"].tolist())
+  lote_sel = st.selectbox("📍 Lote:", lista_lotes)
 
-if st.session_state.lote_previo != f"{finca_sel}_{lote_sel}":
-  st.session_state.lote_previo = f"{finca_sel}_{lote_sel}"
-  fila_l = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
-  st.session_state.foco_mapa = [fila_l["lat"], fila_l["lon"]]
-  st.session_state.punto_pendiente = None
-
-gdf_lote_act = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
-centro_lote = st.session_state.foco_mapa or [
-    gdf_lote_act["lat"],
-    gdf_lote_act["lon"],
-]
-ha_lote = gdf_lote_act["Ha"]
-variedad_lote = gdf_lote_act.get("VARIEDAD", "--")
-siembra_lote = gdf_lote_act.get("SIEMBRA", "--")
-palmas_kml_tt = gdf_lote_act.get("PALMAS TT", "--")
-
+# Filtrar palmas del lote activo (coincidencia flexible ej. "11A" o "Lote 11A")
 palmas_lote = [
     p
     for p in st.session_state.palmas_db
-    if p["Finca"] == finca_sel and p["Lote"] == lote_sel
+    if p["Finca"].upper() == finca_sel.upper()
+    and (
+        p["Lote"].upper() == lote_sel.upper()
+        or p["Lote"].upper().replace("LOTE ", "")
+        == lote_sel.upper().replace("LOTE ", "")
+    )
 ]
+
+if st.session_state.lote_previo != f"{finca_sel}_{lote_sel}":
+  st.session_state.lote_previo = f"{finca_sel}_{lote_sel}"
+  if tiene_kml:
+    fila_l = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
+    st.session_state.foco_mapa = [fila_l["lat"], fila_l["lon"]]
+  elif palmas_lote:
+    st.session_state.foco_mapa = [
+        np.mean([p["Lat"] for p in palmas_lote]),
+        np.mean([p["Lon"] for p in palmas_lote]),
+    ]
+  st.session_state.punto_pendiente = None
+
+if tiene_kml:
+  gdf_lote_act = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
+  centro_lote = st.session_state.foco_mapa or [
+      gdf_lote_act["lat"],
+      gdf_lote_act["lon"],
+  ]
+  ha_lote = gdf_lote_act["Ha"]
+  variedad_lote = gdf_lote_act.get("VARIEDAD", "--")
+  siembra_lote = gdf_lote_act.get("SIEMBRA", "--")
+  palmas_kml_tt = gdf_lote_act.get("PALMAS TT", "--")
+  estado_labor_lote = gdf_lote_act.get("ESTADO", "Al día")
+else:
+  centro_lote = st.session_state.foco_mapa or [
+      palmas_lote[0]["Lat"],
+      palmas_lote[0]["Lon"],
+  ]
+  ha_lote = round(len(palmas_lote) / 143.0, 2)
+  variedad_lote, siembra_lote, palmas_kml_tt, estado_labor_lote = (
+      "--",
+      "--",
+      len(palmas_lote),
+      "Al día",
+  )
+
 with c_top3:
   st.markdown(
-      f"<div class='pill-badge'>🌴 {len(palmas_lote)} marcadas</div>",
+      f"<div class='pill-badge'>🌴 {len(palmas_lote):,} palmas</div>",
       unsafe_allow_html=True,
   )
 
@@ -449,15 +645,22 @@ except Exception:
   t_act, t_min, t_max, lluvia_15, et0_15, balance_15 = 27, 24, 32, 0.0, 0.0, 0.0
 
 # ==============================================================================
-# 2. PANTALLA MAPA (CENSO POR LÍNEA + CAPAS)
+# 2. PANTALLA MAPA (CON PALMAS IMPORTADAS DE VITAIA + ETIQUETAS 25·21)
 # ==============================================================================
 if nav == "🗺️ Mapa":
-  b1, b2, b3 = st.columns([1.2, 1.2, 1])
+  b1, b2, b3 = st.columns([1.3, 1.2, 1])
   with b1:
-    with st.popover("🗂️ Capas (Palmas y Tracks)", use_container_width=True):
+    with st.popover("🗂️ Capas y Filtros de Línea", use_container_width=True):
       st.markdown("*PALMAS*")
       sw_puntos = st.toggle("Puntos de palmas", value=True)
-      sw_numeros = st.toggle("Números de línea y palma (ej. 1·14)", value=True)
+      sw_numeros = st.toggle(
+          "Números de línea y palma (ej. 25·21)", value=False
+      )
+      lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
+      filtro_linea = st.selectbox(
+          "Filtrar por Línea (recomendado para etiquetas):",
+          ["Todas"] + [f"Línea {l}" for l in lineas_disp],
+      )
       st.divider()
       st.markdown("*TRACKS Y VIGOR*")
       sw_tracks = st.toggle("Tus tracks (GPX)", value=True)
@@ -467,7 +670,10 @@ if nav == "🗺️ Mapa":
     with st.popover("ℹ️ Ficha del Lote", use_container_width=True):
       st.write(f"*Lote:* {lote_sel} ({ha_lote} Ha)")
       st.write(f"*Variedad:* {variedad_lote} | *Siembra:* {siembra_lote}")
-      st.write(f"*Población KML:* {palmas_kml_tt} palmas")
+      st.write(
+          f"*Palmas activas:* {len(palmas_lote):,} | *Fallas:*"
+          f" {len([p for p in palmas_lote if p['Estado'] == 'Falla'])}"
+      )
       up_t = st.file_uploader("Subir Track A-GPS (.gpx)")
       if up_t:
         st.session_state.tracks_gpx.append((up_t.name, up_t.getvalue()))
@@ -475,7 +681,7 @@ if nav == "🗺️ Mapa":
   with b3:
     st.caption(f"💧 *{t_act}°* ({t_min}-{t_max}°) | Bal: *{balance_15} mm*")
 
-  mapa = folium.Map(location=centro_lote, zoom_start=20, max_zoom=22)
+  mapa = folium.Map(location=centro_lote, zoom_start=19, max_zoom=22)
   host_g = "mt1." + "google.com"
   folium.TileLayer(
       tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
@@ -485,7 +691,7 @@ if nav == "🗺️ Mapa":
 
   LocateControl(auto_start=False, strings={"title": "GPS"}).add_to(mapa)
 
-  if sw_ndvi:
+  if sw_ndvi and tiene_kml:
     bounds = tuple(gdf_lotes.total_bounds)
     img_ndvi, _ = obtener_capa_satelital_limpia(
         bounds, gdf_lotes[["geometry"]].to_json(), anio_ndvi
@@ -497,16 +703,17 @@ if nav == "🗺️ Mapa":
           opacity=0.6,
       ).add_to(mapa)
 
-  for _, row in gdf_lotes.iterrows():
-    es_act = row["Name"] == lote_sel
-    folium.GeoJson(
-        row.geometry,
-        style_function=lambda x, s=es_act: {
-            "fillColor": "none",
-            "color": "#00e676" if s else "#69f0ae",
-            "weight": 3 if s else 1.5,
-        },
-    ).add_to(mapa)
+  if tiene_kml:
+    for _, row in gdf_lotes.iterrows():
+      es_act = row["Name"] == lote_sel
+      folium.GeoJson(
+          row.geometry,
+          style_function=lambda x, s=es_act: {
+              "fillColor": "none",
+              "color": "#00e676" if s else "#69f0ae",
+              "weight": 3 if s else 1.5,
+          },
+      ).add_to(mapa)
 
   if sw_tracks and st.session_state.tracks_gpx:
     for _, b_t in st.session_state.tracks_gpx:
@@ -515,30 +722,48 @@ if nav == "🗺️ Mapa":
           gt, style_function=lambda x: {"color": "#7c4dff", "weight": 3}
       ).add_to(mapa)
 
+  # Dibujar palmas (filtradas por línea si el usuario lo eligió)
   if sw_puntos:
-    for p in palmas_lote:
-      col_p = (
-          "#00e676"
-          if p["Estado"] == "Sana"
-          else ("#ffea00" if p["Estado"] == "Resiembra" else "#ff1744")
-      )
+    palmas_mostrar = palmas_lote
+    if filtro_linea != "Todas":
+      num_l_filtro = int(filtro_linea.replace("Línea ", ""))
+      palmas_mostrar = [p for p in palmas_lote if p["Linea"] == num_l_filtro]
+
+    # Mostrar etiquetas si están activadas y hay <= 350 puntos en pantalla para fluidez móvil
+    dibujar_etiquetas = sw_numeros and len(palmas_mostrar) <= 350
+
+    for p in palmas_mostrar:
+      est = p["Estado"]
+      caso_p = p.get("Caso", "")
+      if caso_p:
+        col_p = "#ff9100"  # Naranja si tiene caso sanitario (ej. RAT)
+      elif est == "Sana":
+        col_p = "#00e676"
+      elif est in ["Resiembra", "Por confirmar"]:
+        col_p = "#ffea00"
+      else:
+        col_p = "#ff1744"
+
       folium.CircleMarker(
           location=[p["Lat"], p["Lon"]],
-          radius=11,
+          radius=7 if len(palmas_mostrar) > 300 else 10,
           color=col_p,
           weight=2,
           fill=True,
           fill_color=col_p,
-          fill_opacity=0.25,
-          tooltip=f"L{p['Codigo']} · {p['Estado']}",
+          fill_opacity=0.35,
+          tooltip=(
+              f"L{p['Codigo']} · {est}"
+              + (f" · Caso: {caso_p}" if caso_p else "")
+          ),
       ).add_to(mapa)
 
-      if sw_numeros:
+      if dibujar_etiquetas:
         folium.Marker(
             location=[p["Lat"], p["Lon"]],
             icon=folium.DivIcon(
                 html=f"""<div style="font-size:10px; font-weight:bold; color:#ffffff;
-                text-shadow: 1px 1px 2px #000, -1px -1px 2px #000; margin-top:12px;
+                text-shadow: 1px 1px 2px #000, -1px -1px 2px #000; margin-top:10px;
                 margin-left:-12px;">{p['Codigo']}</div>"""
             ),
         ).add_to(mapa)
@@ -595,17 +820,21 @@ if nav == "🗺️ Mapa":
     with cl3:
       st.button("➕", on_click=sumar_linea, use_container_width=True)
 
-    st.caption(
-        f"Las siguientes también van a la línea {st.session_state.linea_actual}"
-    )
-
-    estado_sel = st.radio(
-        "Estado",
-        ["Sana", "Resiembra", "Falla"],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="radio_estado_palma",
-    )
+    c_e1, c_e2 = st.columns([1.5, 1])
+    with c_e1:
+      estado_sel = st.radio(
+          "Estado",
+          ["Sana", "Resiembra", "Falla", "Por confirmar"],
+          horizontal=True,
+          label_visibility="collapsed",
+          key="radio_estado_palma",
+      )
+    with c_e2:
+      caso_sel = st.selectbox(
+          "Novedad / Caso:",
+          ["", "RAT", "PC", "FLECHA", "ANILLO ROJO"],
+          label_visibility="collapsed",
+      )
 
     cb1, cb2 = st.columns([1, 1.6])
     with cb1:
@@ -621,6 +850,7 @@ if nav == "🗺️ Mapa":
               lin,
               num_sig,
               estado_sel,
+              caso_sel,
               st.session_state.punto_pendiente["lat"],
               st.session_state.punto_pendiente["lng"],
           ),
@@ -629,20 +859,15 @@ if nav == "🗺️ Mapa":
     st.markdown("</div>", unsafe_allow_html=True)
   else:
     st.caption(
-        "👆 Toca sobre cualquier copa de palma en el mapa para abrir el"
-        " marcador de línea."
+        "👆 Toca sobre cualquier copa de palma en el mapa para agregar o marcar"
+        " una novedad."
     )
 
 # ==============================================================================
-# 3. PANTALLA MÓDULOS (DIAGNÓSTICO DE LOTE + SUELO + SANIDAD)
+# 3. PANTALLA MÓDULOS
 # ==============================================================================
 elif nav == "🎛️ Módulos":
-  palmas_kml_num = (
-      int(float(palmas_kml_tt))
-      if str(palmas_kml_tt).replace(".", "").isdigit()
-      else int(round(ha_lote * st.session_state.densidad))
-  )
-  total_p = len(palmas_lote) if palmas_lote else palmas_kml_num
+  total_p = len(palmas_lote)
   fallas_p = len([p for p in palmas_lote if p["Estado"] == "Falla"])
   pct_pob = round(((total_p - fallas_p) / total_p) * 100) if total_p > 0 else 100
 
@@ -671,13 +896,15 @@ elif nav == "🎛️ Módulos":
 
   suelo_d = obtener_suelo(round(centro_lote[0], 4), round(centro_lote[1], 4))
   casos_lote = [
+      p for p in palmas_lote if p.get("Caso", "")
+  ] + [
       c
       for c in st.session_state.casos_sanidad
       if c["Finca"] == finca_sel and c["Lote"] == lote_sel
   ]
   i1, i2, i3, i4, i5 = st.columns(5)
   i1.metric("Sanidad", f"{len(casos_lote)} casos" if casos_lote else "Sin casos")
-  i2.metric("Labores", gdf_lote_act.get("ESTADO", "Al día"))
+  i2.metric("Labores", estado_labor_lote)
   i3.metric("Agua", "Falta mucha" if balance_15 < -30 else "Óptima")
   i4.metric("Clima", f"{lluvia_15} mm")
   i5.metric("Suelo pH", f"{suelo_d['pH']}")
@@ -689,15 +916,15 @@ elif nav == "🎛️ Módulos":
         "Registrar Caso / Plaga:",
         [
             "Pudrición de Cogollo (PC)",
+            "Daño por Rata (RAT)",
             "Pudrición de Flecha",
             "Chinche de Encaje",
-            "Defoliadores",
             "Anillo Rojo",
         ],
     )
     if st.button("+ Reportar Caso en Lote", use_container_width=True):
       st.session_state.casos_sanidad.append({
-          "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
+          "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
           "Finca": finca_sel,
           "Lote": lote_sel,
           "Evento": plaga_tipo,
@@ -714,59 +941,48 @@ elif nav == "🎛️ Módulos":
     )
 
 # ==============================================================================
-# 4. PANTALLA GUARDAR PROYECTO Y EXPORTACIÓN MULTI-APLICACIÓN
+# 4. PANTALLA GUARDAR Y EXPORTAR MULTI-APLICACIÓN
 # ==============================================================================
 elif nav == "📋 Guardar / Exportar":
-  st.markdown(f"### 💾 Guardar Trabajo y Exportar — {finca_sel}")
+  st.markdown(f"### 💾 Sincronización y Exportación — {finca_sel}")
 
-  # 1. GUARDAR RESPALDO COMPLETO DEL PROYECTO (.JSON)
-  st.markdown("#### 1. Guardar Sesión de Trabajo (para continuar después)")
-  respaldo_proyecto = {
-      "fecha_guardado": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-      "fincas_db": st.session_state.fincas_db,
-      "palmas_db": st.session_state.palmas_db,
-      "casos_sanidad": st.session_state.casos_sanidad,
-      "linea_actual": st.session_state.linea_actual,
-  }
-  st.download_button(
-      "💾 Descargar Proyecto Completo (.json)",
-      json.dumps(respaldo_proyecto, ensure_ascii=False).encode("utf-8"),
-      f"Proyecto_AgroPalma_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
-      "application/json",
+  if st.button(
+      "☁️ Guardar y Sincronizar Todo en la Nube (PC ↔️ Teléfono)",
+      type="primary",
       use_container_width=True,
-  )
+  ):
+    if guardar_en_nube():
+      st.success("✅ ¡Lotes y palmas guardados en la nube! Ya están en tu teléfono.")
 
   st.divider()
-
-  # 2. EXPORTAR CENSO A MÚLTIPLES APLICACIONES
-  st.markdown("#### 2. Exportar Palmas Censadas a Otras Aplicaciones")
+  st.markdown("#### Exportar Censo a Otras Aplicaciones")
   if st.session_state.palmas_db:
     df_all = pd.DataFrame(st.session_state.palmas_db)
-    st.dataframe(df_all, use_container_width=True)
+    st.dataframe(df_all.head(50), use_container_width=True)
 
     e1, e2, e3, e4 = st.columns(4)
     with e1:
       st.download_button(
-          "🌍 Google Earth / Vita (.kml)",
+          "🌴 Formato VitaIA (.csv)",
+          exportar_formato_vitaia(df_all).encode("utf-8"),
+          f"VitaIA_{finca_sel}.csv",
+          "text/csv",
+          use_container_width=True,
+      )
+    with e2:
+      st.download_button(
+          "🌍 Google Earth (.kml)",
           exportar_a_kml(df_all, finca_sel).encode("utf-8"),
           f"Censo_{finca_sel}.kml",
           "application/vnd.google-earth.kml+xml",
           use_container_width=True,
       )
-    with e2:
+    with e3:
       st.download_button(
           "🗺️ QGIS / ArcGIS (.geojson)",
           exportar_a_geojson(df_all).encode("utf-8"),
           f"Censo_{finca_sel}.geojson",
           "application/geo+json",
-          use_container_width=True,
-      )
-    with e3:
-      st.download_button(
-          "📊 Excel / PowerBI (.csv)",
-          df_all.to_csv(index=False).encode("utf-8"),
-          f"Censo_{finca_sel}.csv",
-          "text/csv",
           use_container_width=True,
       )
     with e4:
@@ -778,25 +994,4 @@ elif nav == "📋 Guardar / Exportar":
           use_container_width=True,
       )
   else:
-    st.info(
-        "Aún no has marcado palmas en el mapa. Toca las copas en *🗺️ Mapa*"
-        " para registrar puntos y habilitar las exportaciones."
-    )
-
-  st.divider()
-  st.markdown("#### 3. Resumen de Lotes del KML Cargado")
-  cols_kml = [
-      c
-      for c in [
-          "Name",
-          "Ha",
-          "VARIEDAD",
-          "SIEMBRA",
-          "PALMA P.",
-          "PALMA RESI",
-          "PALMAS TT",
-          "ESTADO",
-      ]
-      if c in gdf_lotes.columns
-  ]
-  st.dataframe(gdf_lotes[cols_kml], use_container_width=True)
+    st.info("Importa un CSV de VitaIA o marca palmas en *🗺️ Mapa* para exportar.")
