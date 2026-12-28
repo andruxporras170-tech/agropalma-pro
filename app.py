@@ -21,7 +21,7 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma Conteo · Malla & IA",
+    page_title="AgroPalma Conteo · REGVEN 19N",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -74,7 +74,11 @@ def cargar_nube():
         r = requests.get(url_nube(), headers=headers, timeout=12)
         if r.status_code == 200:
             data = r.json()
-            raw = base64.b64decode(data["content"]).decode("utf-8") if data.get("content") else requests.get(data["download_url"], headers=headers, timeout=12).text
+            raw = (
+                base64.b64decode(data["content"]).decode("utf-8")
+                if data.get("content")
+                else requests.get(data["download_url"], headers=headers, timeout=12).text
+            )
             return json.loads(raw)
     except Exception:
         pass
@@ -112,7 +116,7 @@ def guardar_nube():
         st.error(f"Error de red: {e}")
     return False
 
-# --- LECTURA DE POLÍGONOS KML / GEOJSON ---
+# --- LECTURA DE POLÍGONOS KML / GEOJSON (ÁREA EN REGVEN UTM 19N - EPSG:2202) ---
 def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
     tmp_path = None
     gdf = gpd.GeoDataFrame()
@@ -130,9 +134,18 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
                 nom = pm.find("{*}name")
                 coords = pm.find(".//{*}coordinates")
                 if coords is not None and coords.text:
-                    pts = [(float(p.split(",")[0]), float(p.split(",")[1])) for p in coords.text.strip().split() if len(p.split(",")) >= 2]
+                    pts = [
+                        (float(p.split(",")[0]), float(p.split(",")[1]))
+                        for p in coords.text.strip().split()
+                        if len(p.split(",")) >= 2
+                    ]
                     if len(pts) >= 3:
-                        filas.append({"Name": (nom.text or f"Lote {idx+1}").strip() if nom is not None else f"Lote {idx+1}", "geometry": Polygon(pts)})
+                        filas.append(
+                            {
+                                "Name": (nom.text or f"Lote {idx+1}").strip() if nom is not None else f"Lote {idx+1}",
+                                "geometry": Polygon(pts),
+                            }
+                        )
             gdf = gpd.GeoDataFrame(filas, crs="EPSG:4326")
         except Exception:
             return gpd.GeoDataFrame()
@@ -151,14 +164,18 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
         gdf["Name"] = [f"{nombre_defecto} ({i+1})" if len(gdf) > 1 else nombre_defecto for i in range(len(gdf))]
     else:
         gdf["Name"] = gdf["Name"].fillna(nombre_defecto).astype(str).str.strip()
-    gdf["Ha"] = (gdf.to_crs(epsg=3857).geometry.area / 10000.0).round(2)
-    gdf["lat"] = gdf.geometry.centroid.y
-    gdf["lon"] = gdf.geometry.centroid.x
+
+    # Cálculo exacto de hectáreas en REGVEN / UTM zone 19N (EPSG:2202)
+    gdf_regven = gdf.to_crs(epsg=2202)
+    gdf["Ha"] = (gdf_regven.geometry.area / 10000.0).round(2)
+    centroides_wgs = gdf_regven.geometry.centroid.to_crs(epsg=4326)
+    gdf["lat"] = centroides_wgs.y
+    gdf["lon"] = centroides_wgs.x
     return gdf[["Name", "Ha", "lat", "lon", "geometry"]]
 
-# --- MOTOR DE MALLA TRIANGULAR AL TRESBOLILLO Y DETECCIÓN IA ---
-def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0, ancla_latlon=None):
-    gdf_utm = gpd.GeoDataFrame([{"geometry": geom_poly}], crs="EPSG:4326").to_crs(epsg=32618)
+# --- MOTOR DE MALLA TRIANGULAR AL TRESBOLILLO Y DETECCIÓN IA (EPSG:2202) ---
+def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=8.8, angulo_deg=14.5, ancla_latlon=None):
+    gdf_utm = gpd.GeoDataFrame([{"geometry": geom_poly}], crs="EPSG:4326").to_crs(epsg=2202)
     poly_utm = gdf_utm.geometry.iloc[0]
     minx, miny, maxx, maxy = poly_utm.bounds
 
@@ -166,7 +183,7 @@ def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0
     dy = dist_m
 
     if ancla_latlon:
-        pt_a = gpd.GeoSeries([Point(ancla_latlon[1], ancla_latlon[0])], crs="EPSG:4326").to_crs(epsg=32618).iloc[0]
+        pt_a = gpd.GeoSeries([Point(ancla_latlon[1], ancla_latlon[0])], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
         ox, oy = pt_a.x, pt_a.y
     else:
         ox, oy = minx + dx / 2.0, miny
@@ -192,18 +209,22 @@ def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0
                 pts_linea.append(pt)
 
         if pts_linea:
-            gdf_l = gpd.GeoDataFrame(geometry=pts_linea, crs="EPSG:32618").to_crs(epsg=4326)
-            for idx_p, pt_wgs in enumerate(gdf_l.geometry, start=1):
-                puntos.append({
-                    "id": f"L{linea}-P{idx_p}",
-                    "lote": lote_nombre,
-                    "linea": linea,
-                    "palma": idx_p,
-                    "estado": "Sana",
-                    "origen": "Malla",
-                    "lat": round(float(pt_wgs.y), 7),
-                    "lon": round(float(pt_wgs.x), 7),
-                })
+            gdf_l = gpd.GeoDataFrame(geometry=pts_linea, crs="EPSG:2202").to_crs(epsg=4326)
+            for idx_p, (pt_wgs, pt_m) in enumerate(zip(gdf_l.geometry, pts_linea), start=1):
+                puntos.append(
+                    {
+                        "id": f"L{linea}-P{idx_p}",
+                        "lote": lote_nombre,
+                        "linea": linea,
+                        "palma": idx_p,
+                        "estado": "Sana",
+                        "origen": "Malla",
+                        "lat": round(float(pt_wgs.y), 7),
+                        "lon": round(float(pt_wgs.x), 7),
+                        "este_x": round(float(pt_m.x), 3),
+                        "norte_y": round(float(pt_m.y), 3),
+                    }
+                )
             linea += 1
     return puntos
 
@@ -218,7 +239,7 @@ def _num2deg(xtile, ytile, zoom):
     lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
     return math.degrees(lat_rad), lon_deg
 
-def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0, sensibilidad=0.58, ancla_latlon=None):
+def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=8.8, angulo_deg=14.5, sensibilidad=0.33, ancla_latlon=None):
     minx, miny, maxx, maxy = geom_poly.bounds
     zoom = 19
     x_min, y_max = _deg2num(miny, minx, zoom)
@@ -234,7 +255,11 @@ def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0, sen
     for ix, tx in enumerate(range(x_min, x_max + 1)):
         for iy, ty in enumerate(range(y_min, y_max + 1)):
             try:
-                r = requests.get(f"https://{host_g}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}", headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+                r = requests.get(
+                    f"https://{host_g}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}",
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=6,
+                )
                 if r.status_code == 200:
                     lienzo.paste(Image.open(BytesIO(r.content)).convert("RGB"), (ix * 256, iy * 256))
             except Exception:
@@ -249,7 +274,9 @@ def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0, sen
     lat_s, lon_e = _num2deg(x_max + 1, y_max + 1, zoom)
     m_px = (156543.03392 * math.cos(math.radians((lat_n + lat_s) / 2.0))) / (2 ** zoom)
 
-    resp_dog = gaussian(score, sigma=max(1.2, (dist_m * 0.22) / m_px)) - 0.5 * gaussian(score, sigma=max(3.5, (dist_m * 0.55) / m_px))
+    resp_dog = gaussian(score, sigma=max(1.2, (dist_m * 0.22) / m_px)) - 0.5 * gaussian(
+        score, sigma=max(3.5, (dist_m * 0.55) / m_px)
+    )
     v_min, v_max = float(np.percentile(resp_dog, 10)), float(np.percentile(resp_dog, 99))
     umbral = v_min + (1.0 - sensibilidad) * 0.45 * (v_max - v_min)
 
@@ -267,9 +294,13 @@ def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0, sen
     if not nodos:
         return []
 
-    gdf_nodos = gpd.GeoDataFrame(geometry=[Point(n["lon"], n["lat"]) for n in nodos], crs="EPSG:4326").to_crs(epsg=32618)
+    # Proyección a REGVEN / UTM zone 19N (EPSG:2202) para cruce métrico exacto
+    gdf_nodos = gpd.GeoDataFrame(
+        geometry=[Point(n["lon"], n["lat"]) for n in nodos], crs="EPSG:4326"
+    ).to_crs(epsg=2202)
+
     if pts_ia:
-        gdf_ia = gpd.GeoDataFrame(geometry=pts_ia, crs="EPSG:4326").to_crs(epsg=32618)
+        gdf_ia = gpd.GeoDataFrame(geometry=pts_ia, crs="EPSG:4326").to_crs(epsg=2202)
         coords_ia = np.array([(g.x, g.y) for g in gdf_ia.geometry])
     else:
         coords_ia = np.empty((0, 2))
@@ -280,9 +311,12 @@ def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=0.0, sen
             dists = np.hypot(coords_ia[:, 0] - row_n.geometry.x, coords_ia[:, 1] - row_n.geometry.y)
             idx_min = int(np.argmin(dists))
             if dists[idx_min] <= radio_match:
-                pt_wgs = gpd.GeoSeries([gdf_ia.geometry.iloc[idx_min]], crs="EPSG:32618").to_crs(epsg=4326).iloc[0]
+                pt_regven = gdf_ia.geometry.iloc[idx_min]
+                pt_wgs = gpd.GeoSeries([pt_regven], crs="EPSG:2202").to_crs(epsg=4326).iloc[0]
                 nodos[idx]["lat"] = round(float(pt_wgs.y), 7)
                 nodos[idx]["lon"] = round(float(pt_wgs.x), 7)
+                nodos[idx]["este_x"] = round(float(pt_regven.x), 3)
+                nodos[idx]["norte_y"] = round(float(pt_regven.y), 3)
                 nodos[idx]["estado"] = "Sana"
                 nodos[idx]["origen"] = "IA + Malla"
             else:
@@ -330,7 +364,7 @@ if "init_ok" not in st.session_state:
 col_panel, col_mapa = st.columns([1.15, 2.85])
 
 with col_panel:
-    st.markdown("### 🌴 AgroPalma · Conteo & Fallas")
+    st.markdown("### 🌴 AgroPalma · REGVEN 19N")
 
     # 1. Carga de polígono o puntos desde QGIS
     with st.expander("📂 Cargar Lote (.kml/.geojson) o Puntos QGIS", expanded=not bool(st.session_state.lotes_kml)):
@@ -354,19 +388,36 @@ with col_panel:
 
         up_pts = st.file_uploader("Importar puntos de QGIS (.geojson)", type=["geojson", "json"], key="up_pts")
         if up_pts and st.button("📥 Importar Puntos QGIS", use_container_width=True):
-            gdf_q = gpd.read_file(BytesIO(up_pts.getvalue())).to_crs(epsg=4326)
-            gdf_q = gdf_q[gdf_q.geometry.geom_type == "Point"]
+            gdf_q = gpd.read_file(BytesIO(up_pts.getvalue()))
+            if gdf_q.crs is None:
+                gdf_q = gdf_q.set_crs(epsg=2202)
+            gdf_q_utm = gdf_q.to_crs(epsg=2202)
+            gdf_q_wgs = gdf_q.to_crs(epsg=4326)
+            mask_pt = gdf_q_wgs.geometry.geom_type == "Point"
+            gdf_q_utm = gdf_q_utm[mask_pt]
+            gdf_q_wgs = gdf_q_wgs[mask_pt]
+
             lote_dest = list(st.session_state.lotes_kml.keys())[0] if st.session_state.lotes_kml else "Lote 1"
             nuevas_q = []
-            for idx, r in gdf_q.iterrows():
-                est_raw = str(r["estado"]).strip() if "estado" in gdf_q.columns and pd.notna(r["estado"]) else "Sana"
+            for idx, (r_wgs, r_utm) in enumerate(zip(gdf_q_wgs.itertuples(), gdf_q_utm.itertuples())):
+                est_raw = str(getattr(r_wgs, "estado", "Sana")).strip()
                 est = "Falla" if est_raw.lower() in ["mala", "falla", "vacio", "vacío"] else est_raw
-                lin = int(r["linea"]) if "linea" in gdf_q.columns and pd.notna(r["linea"]) else 1
-                num = int(r["palma"]) if "palma" in gdf_q.columns and pd.notna(r["palma"]) else idx + 1
-                nuevas_q.append({
-                    "id": f"L{lin}-P{num}", "lote": lote_dest, "linea": lin, "palma": num,
-                    "estado": est, "origen": "QGIS", "lat": round(float(r.geometry.y), 7), "lon": round(float(r.geometry.x), 7)
-                })
+                lin = int(getattr(r_wgs, "linea", 1))
+                num = int(getattr(r_wgs, "palma", idx + 1))
+                nuevas_q.append(
+                    {
+                        "id": f"L{lin}-P{num}",
+                        "lote": lote_dest,
+                        "linea": lin,
+                        "palma": num,
+                        "estado": est,
+                        "origen": "QGIS",
+                        "lat": round(float(r_wgs.geometry.y), 7),
+                        "lon": round(float(r_wgs.geometry.x), 7),
+                        "este_x": round(float(r_utm.geometry.x), 3),
+                        "norte_y": round(float(r_utm.geometry.y), 3),
+                    }
+                )
             st.session_state.palmas.extend(nuevas_q)
             st.success(f"✅ {len(nuevas_q)} puntos importados.")
             st.rerun()
@@ -391,7 +442,7 @@ with col_panel:
     st.markdown(
         f"""
         <div class='kpi-box'>
-            <div class='kpi-title'>{lote_act} · {ha_act} HA · {densidad} PALMAS/HA</div>
+            <div class='kpi-title'>{lote_act} · {ha_act} HA · {densidad} PALMAS/HA · EPSG:2202</div>
             <div class='kpi-val'>{sanas + resiembras:,} <span class='kpi-badge-ok'>activas</span></div>
             <div class='kpi-badge-bad' style='margin-top:4px;'>⚠️ {fallas} fallas / malas ({pct_falla}%) · {resiembras} resiembras</div>
         </div>
@@ -403,9 +454,9 @@ with col_panel:
     tab_gen, tab_edit, tab_exp = st.tabs(["🤖 Malla & IA", "✏️ Editar", "📤 Exportar"])
 
     with tab_gen:
-        dist_m = st.slider("Distancia entre palmas (m):", 7.5, 10.5, 9.0, 0.1)
-        ang_m = st.slider("Ángulo de rotación (°):", -45.0, 45.0, 0.0, 0.5)
-        sens_ia = st.slider("Sensibilidad cogollo IA:", 0.25, 0.90, 0.58, 0.02)
+        dist_m = st.slider("Distancia entre palmas (m):", 7.5, 10.5, 8.8, 0.1)
+        ang_m = st.slider("Ángulo de rotación (°):", -45.0, 45.0, 14.5, 0.5)
+        sens_ia = st.slider("Sensibilidad cogollo IA:", 0.15, 0.90, 0.33, 0.02)
 
         ancla = (palmas_lote[0]["lat"], palmas_lote[0]["lon"]) if palmas_lote else None
 
@@ -414,7 +465,7 @@ with col_panel:
             if st.button("🚀 Conteo IA + Fallas", type="primary", use_container_width=True):
                 if lote_act in st.session_state.lotes_kml:
                     geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
-                    with st.spinner("Detectando cogollos y fallas..."):
+                    with st.spinner("Detectando cogollos y fallas en EPSG:2202..."):
                         res = conteo_ia_con_fallas(geom_p, lote_act, dist_m, ang_m, sens_ia, ancla)
                         st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
                         st.rerun()
@@ -426,9 +477,22 @@ with col_panel:
                     st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
                     st.rerun()
 
+        if st.session_state.nuevo_punto is not None:
+            st.info(f"🎯 Cogollo ancla seleccionado: {st.session_state.nuevo_punto[0]:.6f}, {st.session_state.nuevo_punto[1]:.6f}")
+            if st.button("📌 Centrar toda la malla sobre este cogollo", type="primary", use_container_width=True):
+                if lote_act in st.session_state.lotes_kml:
+                    geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
+                    res = generar_malla_tresbolillo(
+                        geom_p, lote_act, dist_m, ang_m, ancla_latlon=tuple(st.session_state.nuevo_punto)
+                    )
+                    st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
+                    st.session_state.nuevo_punto = None
+                    st.rerun()
+
         st.divider()
+        ver_nodos = st.toggle("🟢 Mostrar puntos encima de los cogollos", value=True)
         solo_fallas = st.toggle("🔴 Ver SOLO fallas ('malas') en mapa", value=False)
-        ver_malla = st.toggle("🕸️ Mostrar malla triangular", value=True)
+        ver_malla = st.toggle("🕸️ Mostrar líneas de malla triangular", value=True)
         ver_etiquetas = st.toggle("🏷️ Mostrar etiquetas L-P", value=False)
 
     with tab_edit:
@@ -459,16 +523,26 @@ with col_panel:
 
         if st.session_state.nuevo_punto is not None:
             lat_n, lon_n = st.session_state.nuevo_punto
-            st.success(f"➕ Nuevo punto: {lat_n:.6f}, {lon_n:.6f}")
+            pt_utm_n = gpd.GeoSeries([Point(lon_n, lat_n)], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
+            st.success(f"➕ Nuevo punto REGVEN 19N: E {pt_utm_n.x:.2f} m, N {pt_utm_n.y:.2f} m")
             lin_in = st.number_input("Línea:", min_value=1, value=1)
             num_in = st.number_input("Palma #:", min_value=1, value=len(palmas_lote) + 1)
             est_in = st.selectbox("Estado:", ["Sana", "Falla", "Resiembra"])
             if st.button("Guardar Punto", type="primary", use_container_width=True):
-                st.session_state.palmas.append({
-                    "id": f"L{lin_in}-P{num_in}", "lote": lote_act, "linea": int(lin_in),
-                    "palma": int(num_in), "estado": est_in, "origen": "Manual",
-                    "lat": round(lat_n, 7), "lon": round(lon_n, 7)
-                })
+                st.session_state.palmas.append(
+                    {
+                        "id": f"L{lin_in}-P{num_in}",
+                        "lote": lote_act,
+                        "linea": int(lin_in),
+                        "palma": int(num_in),
+                        "estado": est_in,
+                        "origen": "Manual",
+                        "lat": round(lat_n, 7),
+                        "lon": round(lon_n, 7),
+                        "este_x": round(float(pt_utm_n.x), 3),
+                        "norte_y": round(float(pt_utm_n.y), 3),
+                    }
+                )
                 st.session_state.nuevo_punto = None
                 st.rerun()
 
@@ -480,11 +554,25 @@ with col_panel:
 
         if palmas_lote:
             df_out = pd.DataFrame(palmas_lote)
-            gdf_out = gpd.GeoDataFrame(df_out, geometry=[Point(xy) for xy in zip(df_out["lon"], df_out["lat"])], crs="EPSG:4326")
-            st.download_button("🗺️ Descargar GeoJSON para QGIS", gdf_out.to_json().encode("utf-8"), f"{lote_act}_conteo.geojson", use_container_width=True)
-            st.download_button("📊 Descargar Excel / CSV", df_out.to_csv(index=False).encode("utf-8"), f"{lote_act}_conteo.csv", use_container_width=True)
+            gdf_utm_exp = gpd.GeoDataFrame(
+                df_out, geometry=[Point(xy) for xy in zip(df_out["lon"], df_out["lat"])], crs="EPSG:4326"
+            ).to_crs(epsg=2202)
+            gdf_utm_exp["Este_X"] = gdf_utm_exp.geometry.x.round(3)
+            gdf_utm_exp["Norte_Y"] = gdf_utm_exp.geometry.y.round(3)
 
-            # Resumen de fallas por línea
+            st.download_button(
+                "🗺️ Descargar QGIS REGVEN 19N (EPSG:2202)",
+                gdf_utm_exp.to_json().encode("utf-8"),
+                f"{lote_act}_REGVEN_19N.geojson",
+                use_container_width=True,
+            )
+            st.download_button(
+                "📊 Descargar Excel / CSV (con Este/Norte)",
+                gdf_utm_exp.drop(columns="geometry").to_csv(index=False).encode("utf-8"),
+                f"{lote_act}_conteo_REGVEN19N.csv",
+                use_container_width=True,
+            )
+
             df_fallas = df_out[df_out["estado"] == "Falla"].groupby("linea").size().reset_index(name="Fallas")
             if not df_fallas.empty:
                 st.markdown("**Fallas por línea:**")
@@ -501,7 +589,9 @@ with col_mapa:
 
     m = folium.Map(location=centro, zoom_start=18, max_zoom=21)
     host_g = "mt1." + "google.com"
-    folium.TileLayer(tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}", attr="Google Satellite", max_zoom=21).add_to(m)
+    folium.TileLayer(
+        tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}", attr="Google Satellite", max_zoom=21
+    ).add_to(m)
     LocateControl(auto_start=False).add_to(m)
 
     if lote_act in st.session_state.lotes_kml:
@@ -514,26 +604,43 @@ with col_mapa:
         for pa, pb, dm in construir_segmentos_malla(palmas_lote, max_m=dist_m * 1.35):
             folium.PolyLine([pa, pb], color="#00e5ff", weight=1.0, opacity=0.45).add_to(m)
 
-    for p in palmas_lote:
-        if solo_fallas and p["estado"] != "Falla":
-            continue
-        color_p = "#ff1744" if p["estado"] == "Falla" else ("#ffea00" if p["estado"] == "Resiembra" else "#00e676")
-        folium.CircleMarker(
-            location=[p["lat"], p["lon"]],
-            radius=5.5 if p["estado"] == "Falla" else 4.2,
-            color="#000000",
-            weight=1,
-            fill=True,
-            fill_color=color_p,
-            fill_opacity=0.95,
-            tooltip=f"{p['id']} · {p['estado']}",
-        ).add_to(m)
+    if ver_nodos or solo_fallas:
+        for p in palmas_lote:
+            if solo_fallas and p["estado"] != "Falla":
+                continue
 
-        if ver_etiquetas:
-            folium.Marker(
+            if p["estado"] == "Falla":
+                color_relleno = "#ff1744"
+                color_borde = "#ffffff"
+                radio_pt = 6.0
+            elif p["estado"] == "Resiembra":
+                color_relleno = "#ffea00"
+                color_borde = "#000000"
+                radio_pt = 5.0
+            else:
+                color_relleno = "#00e676"
+                color_borde = "#000000"
+                radio_pt = 4.5
+
+            coord_txt = f" | E:{p.get('este_x', '')} N:{p.get('norte_y', '')}" if p.get("este_x") else ""
+            folium.CircleMarker(
                 location=[p["lat"], p["lon"]],
-                icon=folium.DivIcon(html=f"<div style='font-size:9px; font-weight:700; color:#fff; text-shadow:1px 1px 2px #000;'>{p['id']}</div>"),
+                radius=radio_pt,
+                color=color_borde,
+                weight=1.3,
+                fill=True,
+                fill_color=color_relleno,
+                fill_opacity=1.0,
+                tooltip=f"{p['id']} · {p['estado']}{coord_txt}",
             ).add_to(m)
+
+            if ver_etiquetas:
+                folium.Marker(
+                    location=[p["lat"], p["lon"]],
+                    icon=folium.DivIcon(
+                        html=f"<div style='font-size:9px; font-weight:800; color:#fff; text-shadow:1px 1px 2px #000;'>{p['id']}</div>"
+                    ),
+                ).add_to(m)
 
     if st.session_state.nuevo_punto:
         folium.Marker(st.session_state.nuevo_punto, icon=folium.Icon(color="orange", icon="plus")).add_to(m)
