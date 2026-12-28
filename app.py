@@ -19,7 +19,7 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma Pro v11.0",
+    page_title="AgroPalma Pro",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -69,18 +69,15 @@ GH_TOKEN = st.secrets.get("GITHUB_TOKEN", "")
 GH_REPO = st.secrets.get("GITHUB_REPO", "andruxporras170-tech/agropalma-pro")
 ARCHIVO_NUBE = "base_datos_agropalma.json"
 
+def url_nube():
+  return "https://api." + "github.com" + "/repos/" + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
+
 def cargar_desde_nube():
   if not GH_TOKEN:
     return None
-url = (
-    "https://api."
-    + "github.com"
-    + "/repos/"
-    + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
-)
   headers = {"Authorization": f"token {GH_TOKEN}"}
   try:
-    r = requests.get(url, headers=headers, timeout=12)
+    r = requests.get(url_nube(), headers=headers, timeout=12)
     if r.status_code == 200:
       contenido_b64 = r.json()["content"]
       return json.loads(base64.b64decode(contenido_b64).decode("utf-8"))
@@ -90,20 +87,14 @@ url = (
 
 def guardar_en_nube():
   if not GH_TOKEN:
-    st.error("⚠️ Configura GITHUB_TOKEN en Settings > Secrets de Streamlit.")
+    st.error("Falta configurar GITHUB_TOKEN en Settings > Secrets.")
     return False
-url = (
-    "https://api."
-    + "github.com"
-    + "/repos/"
-    + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
-)
   headers = {
       "Authorization": f"token {GH_TOKEN}",
       "Accept": "application/vnd.github.v3+json",
   }
   sha = None
-  r_get = requests.get(url, headers=headers, timeout=10)
+  r_get = requests.get(url_nube(), headers=headers, timeout=10)
   if r_get.status_code == 200:
     sha = r_get.json().get("sha")
 
@@ -124,7 +115,7 @@ url = (
   if sha:
     body["sha"] = sha
 
-  r_put = requests.put(url, headers=headers, json=body, timeout=20)
+  r_put = requests.put(url_nube(), headers=headers, json=body, timeout=20)
   return r_put.status_code in [200, 201]
 
 # --- LECTOR UNIVERSAL DE KML ---
@@ -582,7 +573,7 @@ else:
 with c_top2:
   lote_sel = st.selectbox("📍 Lote:", lista_lotes)
 
-# Filtrar palmas del lote activo (coincidencia flexible ej. "11A" o "Lote 11A")
+# Filtrar palmas del lote activo
 palmas_lote = [
     p
     for p in st.session_state.palmas_db
@@ -655,7 +646,7 @@ except Exception:
   t_act, t_min, t_max, lluvia_15, et0_15, balance_15 = 27, 24, 32, 0.0, 0.0, 0.0
 
 # ==============================================================================
-# 2. PANTALLA MAPA (CON PALMAS IMPORTADAS DE VITAIA + ETIQUETAS 25·21)
+# 2. PANTALLA MAPA
 # ==============================================================================
 if nav == "🗺️ Mapa":
   b1, b2, b3 = st.columns([1.3, 1.2, 1])
@@ -732,21 +723,19 @@ if nav == "🗺️ Mapa":
           gt, style_function=lambda x: {"color": "#7c4dff", "weight": 3}
       ).add_to(mapa)
 
-  # Dibujar palmas (filtradas por línea si el usuario lo eligió)
   if sw_puntos:
     palmas_mostrar = palmas_lote
     if filtro_linea != "Todas":
       num_l_filtro = int(filtro_linea.replace("Línea ", ""))
       palmas_mostrar = [p for p in palmas_lote if p["Linea"] == num_l_filtro]
 
-    # Mostrar etiquetas si están activadas y hay <= 350 puntos en pantalla para fluidez móvil
     dibujar_etiquetas = sw_numeros and len(palmas_mostrar) <= 350
 
     for p in palmas_mostrar:
       est = p["Estado"]
       caso_p = p.get("Caso", "")
       if caso_p:
-        col_p = "#ff9100"  # Naranja si tiene caso sanitario (ej. RAT)
+        col_p = "#ff9100"
       elif est == "Sana":
         col_p = "#00e676"
       elif est in ["Resiembra", "Por confirmar"]:
