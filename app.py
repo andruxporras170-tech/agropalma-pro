@@ -2,6 +2,9 @@ import base64
 from datetime import datetime, timedelta
 from io import BytesIO
 import json
+import os
+import tempfile
+import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import LocateControl
 import geopandas as gpd
@@ -13,7 +16,7 @@ import pystac_client
 import rasterio
 from rasterio.mask import mask
 import requests
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon
 import streamlit as st
 from streamlit_folium import st_folium
 
@@ -142,30 +145,61 @@ def guardar_en_nube():
     st.error(f"❌ Error de red al guardar en nube: {e}")
     return False
 
-# --- LECTOR NATIVO DE KML CON GEOPANDAS ---
+# --- LECTOR NATIVO DE KML BLINDADO (PYOGRIO + FALLBACK XML) ---
 def leer_kml_completo(kml_texto):
-  try:
-    gdf = gpd.read_file(BytesIO(kml_texto.encode("utf-8")), driver="KML")
-    if gdf.empty:
-      return gpd.GeoDataFrame()
-    gdf = gdf.to_crs(epsg=4326)
-    if "Name" not in gdf.columns:
-      gdf["Name"] = [f"Lote {i+1}" for i in range(len(gdf))]
-    else:
-      gdf["Name"] = (
-          gdf["Name"]
-          .fillna("Lote")
-          .astype(str)
-          .str.replace("\u200b", "", regex=False)
-          .str.strip()
-      )
-    gdf["Ha"] = (gdf.to_crs(epsg=3857).geometry.area / 10000).round(2)
-    gdf["lat"] = gdf.geometry.centroid.y
-    gdf["lon"] = gdf.geometry.centroid.x
-    return gdf
-  except Exception as e:
-    st.error(f"Error leyendo KML: {e}")
+  if not kml_texto or "<kml" not in kml_texto.lower():
     return gpd.GeoDataFrame()
+  tmp_path = None
+  try:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".kml", mode="w", encoding="utf-8") as tmp:
+      tmp.write(kml_texto)
+      tmp_path = tmp.name
+    gdf = gpd.read_file(tmp_path, driver="KML")
+  except Exception:
+    try:
+      root = ET.fromstring(kml_texto)
+      ns = {"kml": "http://opengis.net"}
+      placemarks = root.findall(".//kml:Placemark", ns) or root.findall(".//{*}Placemark")
+      filas = []
+      for idx, pm in enumerate(placemarks):
+        nom_el = pm.find("kml:name", ns) or pm.find("{*}name")
+        coords_el = pm.find(".//kml:coordinates", ns) or pm.find(".//{*}coordinates")
+        if coords_el is not None and coords_el.text:
+          pts = []
+          for par in coords_el.text.strip().split():
+            partes = par.split(",")
+            if len(partes) >= 2:
+              pts.append((float(partes[0]), float(partes[1])))
+          if len(pts) >= 3:
+            filas.append({
+                "Name": (nom_el.text or f"Lote {idx+1}").strip() if nom_el is not None else f"Lote {idx+1}",
+                "geometry": Polygon(pts),
+            })
+      gdf = gpd.GeoDataFrame(filas, crs="EPSG:4326")
+    except Exception:
+      return gpd.GeoDataFrame()
+  finally:
+    if tmp_path and os.path.exists(tmp_path):
+      os.remove(tmp_path)
+
+  if gdf.empty:
+    return gpd.GeoDataFrame()
+
+  gdf = gdf.to_crs(epsg=4326)
+  if "Name" not in gdf.columns:
+    gdf["Name"] = [f"Lote {i+1}" for i in range(len(gdf))]
+  else:
+    gdf["Name"] = (
+        gdf["Name"]
+        .fillna("Lote")
+        .astype(str)
+        .str.replace("\u200b", "", regex=False)
+        .str.strip()
+    )
+  gdf["Ha"] = (gdf.to_crs(epsg=3857).geometry.area / 10000).round(2)
+  gdf["lat"] = gdf.geometry.centroid.y
+  gdf["lon"] = gdf.geometry.centroid.x
+  return gdf
 
 def generar_svg_poligono(geom, color="#00e676"):
   try:
@@ -296,7 +330,11 @@ def exportar_a_geojson(df_puntos):
 if "nube_cargada" not in st.session_state:
   datos_nube = cargar_desde_nube()
   if datos_nube:
-    st.session_state.fincas_db = datos_nube.get("fincas_db", {})
+    raw_fincas = datos_nube.get("fincas_db", {})
+    # Filtrar automáticamente entradas corruptas (como capturas de pantalla)
+    st.session_state.fincas_db = {
+        k: v for k, v in raw_fincas.items() if isinstance(v, str) and "<kml" in v.lower()
+    }
     st.session_state.palmas_db = datos_nube.get("palmas_db", [])
     st.session_state.casos_sanidad = datos_nube.get("casos_sanidad", [])
     st.session_state.linea_actual = datos_nube.get("linea_actual", 1)
@@ -435,7 +473,10 @@ if st.session_state.vista_app == "Fincas" or (
     if st.button("🔄 Recargar desde Nube (Sincronizar)", use_container_width=True):
       datos_frescos = cargar_desde_nube()
       if datos_frescos:
-        st.session_state.fincas_db = datos_frescos.get("fincas_db", {})
+        raw_f = datos_frescos.get("fincas_db", {})
+        st.session_state.fincas_db = {
+            k: v for k, v in raw_f.items() if isinstance(v, str) and "<kml" in v.lower()
+        }
         st.session_state.palmas_db = datos_frescos.get("palmas_db", [])
         st.session_state.casos_sanidad = datos_frescos.get("casos_sanidad", [])
         st.session_state.ultima_sync = datos_frescos.get("ultima_actualizacion", "")
@@ -495,17 +536,25 @@ if st.session_state.vista_app == "Fincas" or (
 
     st.divider()
     with st.expander("➕ Cargar KML de Fincas o CSV de VitaIA", expanded=not bool(resumen_fincas)):
-      up_kml = st.file_uploader("1. Seleccionar Lotes (.kml)", accept_multiple_files=True)
+      up_kml = st.file_uploader(
+          "1. Seleccionar Lotes (.kml)", type=["kml"], accept_multiple_files=True
+      )
       if up_kml and st.button("📥 Guardar KML en Nube", type="primary"):
         for f in up_kml:
-          nom = f.name.replace(".kml", "").replace(".KML", "").replace("LOTES", "").strip()
-          st.session_state.fincas_db[nom] = f.getvalue().decode("utf-8", errors="ignore")
+          contenido_kml = f.getvalue().decode("utf-8", errors="ignore")
+          if "<kml" in contenido_kml.lower():
+            nom = f.name.replace(".kml", "").replace(".KML", "").replace("LOTES", "").strip()
+            st.session_state.fincas_db[nom] = contenido_kml
+          else:
+            st.warning(f"El archivo {f.name} no es un KML válido.")
         with st.spinner("Subiendo KML a la nube..."):
           if guardar_en_nube():
             st.success("✅ ¡KML guardado y sincronizado en la nube!")
             st.rerun()
 
-      up_vita = st.file_uploader("2. Seleccionar Palmas VitaIA (.csv)", accept_multiple_files=True)
+      up_vita = st.file_uploader(
+          "2. Seleccionar Palmas VitaIA (.csv)", type=["csv"], accept_multiple_files=True
+      )
       if up_vita and st.button("📥 Importar CSV y Sincronizar"):
         for fv in up_vita:
           p_n, c_n = importar_csv_vitaia(pd.read_csv(fv))
@@ -515,6 +564,14 @@ if st.session_state.vista_app == "Fincas" or (
           if guardar_en_nube():
             st.success("✅ ¡Palmas sincronizadas en la nube!")
             st.rerun()
+
+    if st.session_state.fincas_db:
+      with st.expander("🗑️ Administrar / Borrar Fincas"):
+        finca_borrar = st.selectbox("Seleccionar finca:", list(st.session_state.fincas_db.keys()))
+        if st.button("Eliminar finca seleccionada", use_container_width=True):
+          del st.session_state.fincas_db[finca_borrar]
+          guardar_en_nube()
+          st.rerun()
 
   with col_der:
     if resumen_fincas:
@@ -565,6 +622,10 @@ fincas_disp = list(st.session_state.fincas_db.keys())
 if not fincas_disp and st.session_state.palmas_db:
   fincas_disp = sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
 
+if not fincas_disp:
+  st.session_state.vista_app = "Fincas"
+  st.rerun()
+
 col_izq, col_der = st.columns([1.15, 2.85])
 
 with col_izq:
@@ -579,12 +640,16 @@ with col_izq:
   tiene_kml = finca_sel in st.session_state.fincas_db
   if tiene_kml:
     gdf_lotes = leer_kml_completo(st.session_state.fincas_db[finca_sel])
-    lista_lotes = gdf_lotes["Name"].tolist()
+    lista_lotes = gdf_lotes["Name"].tolist() if not gdf_lotes.empty else []
   else:
     gdf_lotes = gpd.GeoDataFrame()
     lista_lotes = sorted(
         list(set(p["Lote"] for p in st.session_state.palmas_db if p["Finca"] == finca_sel))
     )
+
+  if not lista_lotes:
+    st.warning("Esta finca no tiene lotes válidos. Regresa a Fincas para revisar el KML.")
+    st.stop()
 
   lote_sel = st.selectbox("📍 Lote activo:", lista_lotes)
 
@@ -600,7 +665,7 @@ with col_izq:
 
   if st.session_state.lote_previo != f"{finca_sel}_{lote_sel}":
     st.session_state.lote_previo = f"{finca_sel}_{lote_sel}"
-    if tiene_kml:
+    if tiene_kml and not gdf_lotes.empty:
       fila_l = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
       st.session_state.foco_mapa = [fila_l["lat"], fila_l["lon"]]
     elif palmas_lote:
@@ -610,16 +675,19 @@ with col_izq:
       ]
     st.session_state.punto_pendiente = None
 
-  if tiene_kml:
+  if tiene_kml and not gdf_lotes.empty:
     gdf_lote_act = gdf_lotes[gdf_lotes["Name"] == lote_sel].iloc[0]
     centro_lote = st.session_state.foco_mapa or [gdf_lote_act["lat"], gdf_lote_act["lon"]]
     ha_lote = gdf_lote_act["Ha"]
     variedad_lote = gdf_lote_act.get("VARIEDAD", "--")
     estado_labor = gdf_lote_act.get("ESTADO", "Al día")
-  else:
+  elif palmas_lote:
     centro_lote = st.session_state.foco_mapa or [palmas_lote[0]["Lat"], palmas_lote[0]["Lon"]]
     ha_lote = round(len(palmas_lote) / 143.0, 2)
     variedad_lote, estado_labor = "--", "Al día"
+  else:
+    centro_lote = [8.9, -71.9]
+    ha_lote, variedad_lote, estado_labor = 0.0, "--", "Al día"
 
   st.markdown(
       f"""<div class='card-conteo'>
@@ -750,7 +818,7 @@ with col_der:
 
   LocateControl(auto_start=False, position="topleft").add_to(mapa)
 
-  if tiene_kml:
+  if tiene_kml and not gdf_lotes.empty:
     folium.GeoJson(
         gdf_lotes,
         style_function=lambda feat: {
