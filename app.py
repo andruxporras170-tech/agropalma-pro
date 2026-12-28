@@ -199,7 +199,7 @@ def guardar_en_nube():
     st.error(f"❌ Error de red al guardar en nube: {e}")
     return False
 
-# --- LECTOR Y GENERADOR DE KML BLINDADO (SOPORTA 2D Y 3D SIN TIMESTAMPS) ---
+# --- LECTOR Y GENERADOR DE KML BLINDADO ---
 def leer_kml_completo(kml_texto, solo_poligonos=True):
   if not kml_texto or "<kml" not in kml_texto.lower():
     return gpd.GeoDataFrame()
@@ -313,7 +313,7 @@ def generar_svg_poligono(geom, color="#1de9b6"):
   except Exception:
     return "🌴"
 
-# --- INTERPOLADOR ESPACIAL IDW (ESTILO GEOFREGALVIS PARA PLAGAS Y CENSOS) ---
+# --- INTERPOLADOR ESPACIAL IDW ---
 @st.cache_data(show_spinner=False)
 def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
   lats = np.array(lats, dtype=float)
@@ -816,7 +816,6 @@ with col_izq:
     ha_lote = round(len(palmas_lote) / 143.0, 2)
     variedad_lote, estado_labor = "Palma", "Al día"
 
-  # --- TARJETA CONTEO A PIE ---
   st.markdown(
       f"""<div class='card-conteo'>
       <div class='conteo-header'>
@@ -828,7 +827,6 @@ with col_izq:
       unsafe_allow_html=True,
   )
 
-  # --- MENÚ LATERAL ILUMINADO ---
   st.markdown("<div class='menu-box'>", unsafe_allow_html=True)
   if st.button("🌴  Fincas", use_container_width=True):
     st.session_state.vista_app = "Fincas"
@@ -850,7 +848,6 @@ with col_izq:
         st.download_button("📐 Polígonos (.kml)", gdf_a_kml_texto(gdf_lotes, finca_sel).encode("utf-8"), f"Lotes_{finca_sel}.kml", use_container_width=True)
   st.markdown("</div>", unsafe_allow_html=True)
 
-  # --- CLIMA Y BALANCE HÍDRICO ---
   host_clima = "api." + "open-meteo.com"
   try:
     rc = requests.get(
@@ -907,7 +904,6 @@ with col_izq:
       unsafe_allow_html=True,
   )
 
-  # --- PESTAÑAS DE HERRAMIENTAS ---
   filtro_mod = st.radio(
       "Sección", ["Todo", "GeoMapa", "Contar KML", "Sanidad", "NDVI"], horizontal=True, label_visibility="collapsed"
   )
@@ -1062,4 +1058,9 @@ with col_der:
   )
 
   # --- MODO GRÁFICA ESTADÍSTICA DE GEOMAPA ---
-  if geomapa_activo and geomapa_datos
+  if geomapa_activo and geomapa_datos and vista_geomapa == "Gráfica":
+    vals_arr = np.array(geomapa_datos["vals"], dtype=float)
+    var_nombre = geomapa_datos["var"]
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("Muestras válidas", f"{len(vals_arr):,}")
+    g2.metric
