@@ -41,7 +41,7 @@ st.markdown(
         display: flex; align-items: center; justify-content: space-between;
     }
     .nav-crumb { font-size: 14px; font-weight: 600; color: #e0d4fc; }
-    .nav-crumb span { color: #1de9b6; }
+    .nav-crumb span { color: #00e676; }
 
     .card-conteo {
         background: linear-gradient(145deg, #1b0e2e 0%, #24133d 100%);
@@ -199,7 +199,7 @@ def guardar_en_nube():
     st.error(f"❌ Error de red al guardar en nube: {e}")
     return False
 
-# --- LECTOR Y GENERADOR DE KML BLINDADO (SOPORTA 2D Y 3D) ---
+# --- LECTOR Y GENERADOR DE KML BLINDADO (SOPORTA 2D Y 3D SIN TIMESTAMPS) ---
 def leer_kml_completo(kml_texto, solo_poligonos=True):
   if not kml_texto or "<kml" not in kml_texto.lower():
     return gpd.GeoDataFrame()
@@ -265,10 +265,17 @@ def leer_kml_completo(kml_texto, solo_poligonos=True):
         .str.replace("\u200b", "", regex=False)
         .str.strip()
     )
-  gdf["Ha"] = (gdf.to_crs(epsg=3857).geometry.area / 10000).round(2)
-  gdf["lat"] = gdf.geometry.centroid.y
-  gdf["lon"] = gdf.geometry.centroid.x
-  return gdf
+
+  # Conservar únicamente columnas limpias para evitar objetos Timestamp no serializables
+  gdf_limpio = gpd.GeoDataFrame(
+      {"Name": gdf["Name"].values},
+      geometry=gdf.geometry.values,
+      crs="EPSG:4326",
+  )
+  gdf_limpio["Ha"] = (gdf_limpio.to_crs(epsg=3857).geometry.area / 10000).round(2)
+  gdf_limpio["lat"] = gdf_limpio.geometry.centroid.y
+  gdf_limpio["lon"] = gdf_limpio.geometry.centroid.x
+  return gdf_limpio
 
 def gdf_a_kml_texto(gdf, nombre_doc="Finca"):
   placemarks = []
@@ -314,7 +321,6 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
   lons = np.array(lons, dtype=float)
   vals = np.array(vals, dtype=float)
 
-  # Aproximación metros por grado en latitud media
   lat_m = np.mean(lats)
   m_per_deg_lat = 111320.0
   m_per_deg_lon = 111320.0 * math.cos(math.radians(lat_m))
@@ -327,10 +333,9 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
 
   nx, ny = 180, 180
   grid_lon = np.linspace(min_lon, max_lon, nx)
-  grid_lat = np.linspace(max_lat, min_lat, ny)  # Norte a Sur
+  grid_lat = np.linspace(max_lat, min_lat, ny)
   gx, gy = np.meshgrid(grid_lon, grid_lat)
 
-  # Distancias en metros desde cada celda a cada punto muestreado
   dx = (gx[:, :, None] - lons[None, None, :]) * m_per_deg_lon
   dy = (gy[:, :, None] - lats[None, None, :]) * m_per_deg_lat
   dist = np.sqrt(dx**2 + dy**2)
@@ -340,7 +345,6 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
 
   dist_safe = np.maximum(dist, 0.5)
   pesos = 1.0 / (dist_safe**2)
-  # Anular influencia más allá de 2.5 veces el radio
   pesos = np.where(dist <= radio_m * 2.5, pesos, 0.0)
   suma_pesos = np.sum(pesos, axis=2)
 
@@ -354,7 +358,6 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
 
   fig, ax = plt.subplots(figsize=(6, 6), dpi=160)
   ax.axis("off")
-  # Paleta Verde -> Amarillo -> Rojo (RdYlGn_r)
   ax.imshow(interp, cmap="RdYlGn_r", vmin=vmin, vmax=vmax, aspect="auto")
   buf = BytesIO()
   plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
@@ -727,12 +730,18 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
       host_g = "mt1." + "google.com"
       folium.TileLayer(tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}", attr="Google").add_to(mapa_g)
 
-      MeasureControl(position="topleft", primary_length_unit="meters", secondary_length_unit="kilometers", primary_area_unit="hectares", secondary_area_unit="sqmeters").add_to(mapa_g)
+      MeasureControl(
+          position="topleft",
+          primary_length_unit="meters",
+          secondary_length_unit="kilometers",
+          primary_area_unit="hectares",
+          secondary_area_unit="sqmeters",
+      ).add_to(mapa_g)
 
       for gdf_item in todos_gdfs:
         col_poly = gdf_item["Color"].iloc[0]
         folium.GeoJson(
-            gdf_item,
+            gdf_item[["Name", "Ha", "geometry"]],
             style_function=lambda x, c=col_poly: {"fillColor": c, "color": c, "weight": 2.2, "fillOpacity": 0.22},
         ).add_to(mapa_g)
 
@@ -800,10 +809,8 @@ with col_izq:
     geom_lote_act = gdf_lote_act.geometry
     centro_lote = st.session_state.foco_mapa or [gdf_lote_act["lat"], gdf_lote_act["lon"]]
     ha_lote = gdf_lote_act["Ha"]
-    var_raw = str(gdf_lote_act.get("VARIEDAD", "")).strip()
-    variedad_lote = "Palma" if var_raw in ["", "nan", "None"] else var_raw
-    est_raw = str(gdf_lote_act.get("ESTADO", "")).strip()
-    estado_labor = "Al día" if est_raw in ["", "nan", "None"] else est_raw
+    variedad_lote = "Palma"
+    estado_labor = "Al día"
   else:
     geom_lote_act = None
     centro_lote = st.session_state.foco_mapa or ([palmas_lote[0]["Lat"], palmas_lote[0]["Lon"]] if palmas_lote else [8.9, -71.9])
@@ -901,7 +908,7 @@ with col_izq:
       unsafe_allow_html=True,
   )
 
-  # --- PESTAÑAS DE HERRAMIENTAS (INCLUYE GEOMAPA DE CENSOS/PLAGAS) ---
+  # --- PESTAÑAS DE HERRAMIENTAS ---
   filtro_mod = st.radio(
       "Sección", ["Todo", "GeoMapa", "Contar KML", "Sanidad", "NDVI"], horizontal=True, label_visibility="collapsed"
   )
@@ -978,7 +985,6 @@ with col_izq:
         else:
           st.warning("Se necesitan al menos 3 puntos numéricos válidos para interpolar.")
     else:
-      # Interpolación directa desde las palmas del lote activo (1 = novedad/falla, 0 = sana)
       if len(palmas_lote) >= 3:
         plagas_unicas = sorted(list(set(p["Caso"] for p in palmas_lote if p.get("Caso"))))
         opciones_lote = ["Todas las novedades / Fallas"] + plagas_unicas
@@ -1024,8 +1030,4 @@ with col_izq:
       dist_m = st.number_input("Distancia entre palmas (m):", min_value=6.0, max_value=12.0, value=9.0, step=0.5)
       if st.button("🌴 Generar Conteo Tresbolillo en Lote", use_container_width=True):
         st.session_state.palmas_db = [
-            p for p in st.session_state.palmas_db
-            if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
-        ]
-        generadas = generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_m)
-        st.session
+            p for p in st.session_state
