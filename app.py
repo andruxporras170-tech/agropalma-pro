@@ -1353,7 +1353,8 @@ if col_der_panel is not None:
     if st.session_state.punto_pendiente:
         folium.Marker(location=st.session_state.punto_pendiente, icon=folium.Icon(color="green", icon="plus", prefix="fa")).add_to(mapa)
 
-out_mapa = st_folium(mapa, use_container_width=True, height=580, key="mapa_operativo_lote")
+    out_mapa = st_folium(mapa, use_container_width=True, height=580, key="mapa_operativo_lote")
+
     if out_mapa and out_mapa.get("last_clicked"):
         clic_actual = [round(out_mapa["last_clicked"]["lat"], 7), round(out_mapa["last_clicked"]["lng"], 7)]
         if clic_actual != st.session_state.ultimo_clic:
