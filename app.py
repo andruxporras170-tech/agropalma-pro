@@ -1109,7 +1109,7 @@ if col_der_panel is not None:
                         else:
                             st.info("Sin palmas registradas.")
 
-                                elif p_act == "Conteo":
+                elif p_act == "Conteo":
                     modo_ia = st.radio(
                         "Motor de conteo:",
                         ["🤖 IA Detección de Cogollos", "📐 Malla Tresbolillo"],
