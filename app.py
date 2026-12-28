@@ -1123,7 +1123,6 @@ geomapa_datos = None
 if col_der_panel is not None:
     with col_der_panel:
         with st.container(height=610, border=True):
-            # Si tocó un punto en el mapa, prioriza el registro rápido de palma
             if st.session_state.punto_pendiente:
                 lat_n, lon_n = st.session_state.punto_pendiente
                 palmas_en_linea = [p for p in palmas_lote if p["Linea"] == st.session_state.linea_actual]
@@ -1141,15 +1140,14 @@ if col_der_panel is not None:
                 cb2.markdown(f"<div class='linea-pill'>L{st.session_state.linea_actual} · #{sig_num}</div>", unsafe_allow_html=True)
                 cb3.button("➕", on_click=sumar_linea, use_container_width=True)
 
-                est_sel = st.selectbox("Estado", ["Sana", "Falla", "Resiembra", "Por confirmar"])
+                est_sel = st.selectbox("Estado", ["Sana", "Palma Joven", "Falla", "Resiembra", "Por confirmar"])
                 caso_sel = st.selectbox("Novedad / Plaga", ["", "PC", "Rata", "Flecha", "Anillo Rojo", "Defoliador"])
 
                 if st.button("✅ Guardar Palma", type="primary", use_container_width=True):
                     guardar_palma(finca_sel, lote_sel, st.session_state.linea_actual, sig_num, est_sel, caso_sel, lat_n, lon_n)
                     st.rerun()
 
-            # Paneles laterales según botón elegido
-           elif st.session_state.panel_derecho:
+            elif st.session_state.panel_derecho:
                 p_act = st.session_state.panel_derecho
                 ch1, ch2 = st.columns([3.2, 1])
                 ch1.markdown(f"**{p_act}**")
@@ -1171,15 +1169,21 @@ if col_der_panel is not None:
                         st.metric("Palmas en pie", f"{sanas_count:,}")
                         st.metric("Fallas", f"{fallas_count:,}")
                         st.metric("Casos activos", f"{casos_act_count:,}")
-                        st.progress(min(fallas_count / max(len(palmas_lote), 1), 1.0), text=f"Incidencia fallas: {round((fallas_count / max(len(palmas_lote), 1)) * 100, 1)}%")
+                        st.progress(
+                            min(fallas_count / max(len(palmas_lote), 1), 1.0),
+                            text=f"Incidencia fallas: {round((fallas_count / max(len(palmas_lote), 1)) * 100, 1)}%",
+                        )
                     with t2:
                         if palmas_lote:
                             st.bar_chart(pd.DataFrame(palmas_lote).groupby("Linea").size(), color="#1de9b6")
                         else:
                             st.info("Sin palmas registradas.")
 
-                   elif p_act == "Conteo":
-                    st.session_state.ver_malla_guia = st.toggle("📐 Mostrar líneas de malla guía", value=st.session_state.get("ver_malla_guia", True))
+                elif p_act == "Conteo":
+                    st.session_state.ver_malla_guia = st.toggle(
+                        "📐 Mostrar líneas de malla guía",
+                        value=st.session_state.get("ver_malla_guia", True),
+                    )
                     reemplazar_ant = st.checkbox("Reemplazar conteo anterior del lote", value=True)
 
                     ancla_actual = st.session_state.punto_pendiente or st.session_state.ultimo_clic
@@ -1232,7 +1236,9 @@ if col_der_panel is not None:
                     if st.button("+ Registrar en Lote", type="primary", use_container_width=True):
                         st.session_state.casos_sanidad.append({
                             "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                            "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga_sel,
+                            "Finca": finca_sel,
+                            "Lote": lote_sel,
+                            "Evento": plaga_sel,
                         })
                         st.success("Registrado")
 
@@ -1285,7 +1291,8 @@ if col_der_panel is not None:
                             if len(st.session_state.track_puntos) >= 2:
                                 st.session_state.tracks_db.append({
                                     "Fecha": datetime.now().strftime("%d/%m %H:%M"),
-                                    "Finca": finca_sel, "Lote": lote_sel,
+                                    "Finca": finca_sel,
+                                    "Lote": lote_sel,
                                     "Puntos": st.session_state.track_puntos,
                                 })
                             st.session_state.track_activo = False
