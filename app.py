@@ -165,7 +165,6 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
     else:
         gdf["Name"] = gdf["Name"].fillna(nombre_defecto).astype(str).str.strip()
 
-    # Cálculo exacto de hectáreas en REGVEN / UTM zone 19N (EPSG:2202)
     gdf_regven = gdf.to_crs(epsg=2202)
     gdf["Ha"] = (gdf_regven.geometry.area / 10000.0).round(2)
     centroides_wgs = gdf_regven.geometry.centroid.to_crs(epsg=4326)
@@ -173,8 +172,60 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
     gdf["lon"] = centroides_wgs.x
     return gdf[["Name", "Ha", "lat", "lon", "geometry"]]
 
+# --- CALIBRACIÓN DE MALLA CON 4 PUNTOS ANCLA EN EPSG:2202 ---
+def calibrar_con_4_anclas(anclas_latlon, dist_base=9.0, ang_base=11.5):
+    """
+    Ajusta ángulo de rotación, distancia media y centroide ancla usando hasta 4 cogollos
+    marcados en las esquinas del lote en REGVEN / UTM 19N (EPSG:2202).
+    """
+    pts_utm = gpd.GeoSeries(
+        [Point(lon, lat) for lat, lon in anclas_latlon], crs="EPSG:4326"
+    ).to_crs(epsg=2202)
+    coords = np.array([(p.x, p.y) for p in pts_utm])
+
+    if len(coords) < 2:
+        return dist_base, ang_base, anclas_latlon[0]
+
+    # Buscar el ángulo fino (+/- 12° alrededor de ang_base) y distancia (+/- 0.7 m)
+    # que minimiza el residuo de los 4 anclas sobre los vértices de la malla al tresbolillo
+    mejor_error = float("inf")
+    mejor_dist = dist_base
+    mejor_ang = ang_base
+    ox, oy = coords[0, 0], coords[0, 1]
+
+    angulos_prueba = np.linspace(ang_base - 12.0, ang_base + 12.0, 241)
+    dists_prueba = np.linspace(max(7.5, dist_base - 0.6), min(10.5, dist_base + 0.6), 61)
+
+    for d_test in dists_prueba:
+        dx = d_test * math.sqrt(3) / 2.0
+        dy = d_test
+        for a_test in angulos_prueba:
+            rad = math.radians(-a_test)
+            cos_a, sin_a = math.cos(rad), math.sin(rad)
+            err_total = 0.0
+            for k in range(1, len(coords)):
+                vx = coords[k, 0] - ox
+                vy = coords[k, 1] - oy
+                lx = vx * cos_a - vy * sin_a
+                ly = vx * sin_a + vy * cos_a
+
+                col_idx = round(lx / dx)
+                offset_y = (dy / 2.0) if (col_idx % 2 != 0) else 0.0
+                row_idx = round((ly - offset_y) / dy)
+
+                lx_snap = col_idx * dx
+                ly_snap = row_idx * dy + offset_y
+                err_total += (lx - lx_snap) ** 2 + (ly - ly_snap) ** 2
+
+            if err_total < mejor_error:
+                mejor_error = err_total
+                mejor_dist = round(float(d_test), 2)
+                mejor_ang = round(float(a_test), 2)
+
+    return mejor_dist, mejor_ang, anclas_latlon[0]
+
 # --- MOTOR DE MALLA TRIANGULAR AL TRESBOLILLO Y DETECCIÓN IA (EPSG:2202) ---
-def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=8.8, angulo_deg=14.5, ancla_latlon=None):
+def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=11.5, ancla_latlon=None):
     gdf_utm = gpd.GeoDataFrame([{"geometry": geom_poly}], crs="EPSG:4326").to_crs(epsg=2202)
     poly_utm = gdf_utm.geometry.iloc[0]
     minx, miny, maxx, maxy = poly_utm.bounds
@@ -239,7 +290,7 @@ def _num2deg(xtile, ytile, zoom):
     lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
     return math.degrees(lat_rad), lon_deg
 
-def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=8.8, angulo_deg=14.5, sensibilidad=0.33, ancla_latlon=None):
+def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=11.5, sensibilidad=0.45, ancla_latlon=None):
     minx, miny, maxx, maxy = geom_poly.bounds
     zoom = 19
     x_min, y_max = _deg2num(miny, minx, zoom)
@@ -294,7 +345,6 @@ def conteo_ia_con_fallas(geom_poly, lote_nombre, dist_m=8.8, angulo_deg=14.5, se
     if not nodos:
         return []
 
-    # Proyección a REGVEN / UTM zone 19N (EPSG:2202) para cruce métrico exacto
     gdf_nodos = gpd.GeoDataFrame(
         geometry=[Point(n["lon"], n["lat"]) for n in nodos], crs="EPSG:4326"
     ).to_crs(epsg=2202)
@@ -358,6 +408,9 @@ if "init_ok" not in st.session_state:
     st.session_state.ultimo_clic = None
     st.session_state.idx_seleccionado = None
     st.session_state.nuevo_punto = None
+    st.session_state.anclas_4 = []
+    st.session_state.dist_calibrada = 9.0
+    st.session_state.ang_calibrado = 11.5
     st.session_state.init_ok = True
 
 # --- INTERFAZ PRINCIPAL (2 COLUMNAS: CONTROLES + VISOR) ---
@@ -366,7 +419,6 @@ col_panel, col_mapa = st.columns([1.15, 2.85])
 with col_panel:
     st.markdown("### 🌴 AgroPalma · REGVEN 19N")
 
-    # 1. Carga de polígono o puntos desde QGIS
     with st.expander("📂 Cargar Lote (.kml/.geojson) o Puntos QGIS", expanded=not bool(st.session_state.lotes_kml)):
         up_poly = st.file_uploader("Polígono del lote (.kml / .geojson)", type=["kml", "geojson", "json"], key="up_poly")
         if up_poly and st.button("📥 Cargar Polígono", type="primary", use_container_width=True):
@@ -438,7 +490,6 @@ with col_panel:
     ha_act = st.session_state.lotes_kml[lote_act]["ha"] if lote_act in st.session_state.lotes_kml else round(total_pos / 143.0, 2)
     densidad = round((sanas + resiembras) / ha_act, 1) if ha_act > 0 else 0.0
 
-    # 2. Tarjeta de Métricas en Vivo
     st.markdown(
         f"""
         <div class='kpi-box'>
@@ -450,15 +501,48 @@ with col_panel:
         unsafe_allow_html=True,
     )
 
-    # 3. Herramientas de Conteo (Malla / IA)
     tab_gen, tab_edit, tab_exp = st.tabs(["🤖 Malla & IA", "✏️ Editar", "📤 Exportar"])
 
     with tab_gen:
-        dist_m = st.slider("Distancia entre palmas (m):", 7.5, 10.5, 8.8, 0.1)
-        ang_m = st.slider("Ángulo de rotación (°):", -45.0, 45.0, 14.5, 0.5)
-        sens_ia = st.slider("Sensibilidad cogollo IA:", 0.15, 0.90, 0.33, 0.02)
+        # --- SECCIÓN DE CALIBRACIÓN CON 4 PUNTOS ANCLA ---
+        st.markdown(f"**🎯 Puntos Ancla de Esquina ({len(st.session_state.anclas_4)}/4)**")
+        if st.session_state.nuevo_punto is not None and len(st.session_state.anclas_4) < 4:
+            if st.button(f"➕ Fijar Cogollo Ancla #{len(st.session_state.anclas_4) + 1}", use_container_width=True):
+                st.session_state.anclas_4.append(tuple(st.session_state.nuevo_punto))
+                st.session_state.nuevo_punto = None
+                st.rerun()
 
-        ancla = (palmas_lote[0]["lat"], palmas_lote[0]["lon"]) if palmas_lote else None
+        if st.session_state.anclas_4:
+            c_a1, c_a2 = st.columns([2, 1])
+            with c_a1:
+                if st.button("📌 Ajustar Malla con Anclas", type="primary", use_container_width=True):
+                    if lote_act in st.session_state.lotes_kml:
+                        d_opt, a_opt, ancla_0 = calibrar_con_4_anclas(
+                            st.session_state.anclas_4,
+                            st.session_state.dist_calibrada,
+                            st.session_state.ang_calibrado,
+                        )
+                        st.session_state.dist_calibrada = d_opt
+                        st.session_state.ang_calibrado = a_opt
+                        geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
+                        res = generar_malla_tresbolillo(geom_p, lote_act, d_opt, a_opt, ancla_latlon=ancla_0)
+                        st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
+                        st.rerun()
+            with c_a2:
+                if st.button("🧹 Limpiar", use_container_width=True):
+                    st.session_state.anclas_4 = []
+                    st.rerun()
+
+        st.divider()
+        dist_m = st.slider("Distancia entre palmas (m):", 7.5, 10.5, float(st.session_state.dist_calibrada), 0.05)
+        ang_m = st.slider("Ángulo de rotación (°):", -45.0, 45.0, float(st.session_state.ang_calibrado), 0.1)
+        sens_ia = st.slider("Sensibilidad cogollo IA:", 0.15, 0.90, 0.45, 0.02)
+
+        ancla_activa = (
+            st.session_state.anclas_4[0]
+            if st.session_state.anclas_4
+            else ((palmas_lote[0]["lat"], palmas_lote[0]["lon"]) if palmas_lote else None)
+        )
 
         c_b1, c_b2 = st.columns(2)
         with c_b1:
@@ -466,27 +550,15 @@ with col_panel:
                 if lote_act in st.session_state.lotes_kml:
                     geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
                     with st.spinner("Detectando cogollos y fallas en EPSG:2202..."):
-                        res = conteo_ia_con_fallas(geom_p, lote_act, dist_m, ang_m, sens_ia, ancla)
+                        res = conteo_ia_con_fallas(geom_p, lote_act, dist_m, ang_m, sens_ia, ancla_activa)
                         st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
                         st.rerun()
         with c_b2:
             if st.button("📐 Solo Malla Vacía", use_container_width=True):
                 if lote_act in st.session_state.lotes_kml:
                     geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
-                    res = generar_malla_tresbolillo(geom_p, lote_act, dist_m, ang_m, ancla)
+                    res = generar_malla_tresbolillo(geom_p, lote_act, dist_m, ang_m, ancla_activa)
                     st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
-                    st.rerun()
-
-        if st.session_state.nuevo_punto is not None:
-            st.info(f"🎯 Cogollo ancla seleccionado: {st.session_state.nuevo_punto[0]:.6f}, {st.session_state.nuevo_punto[1]:.6f}")
-            if st.button("📌 Centrar toda la malla sobre este cogollo", type="primary", use_container_width=True):
-                if lote_act in st.session_state.lotes_kml:
-                    geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
-                    res = generar_malla_tresbolillo(
-                        geom_p, lote_act, dist_m, ang_m, ancla_latlon=tuple(st.session_state.nuevo_punto)
-                    )
-                    st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
-                    st.session_state.nuevo_punto = None
                     st.rerun()
 
         st.divider()
@@ -642,6 +714,16 @@ with col_mapa:
                     ),
                 ).add_to(m)
 
+    # Dibujar los hasta 4 pines ancla numerados
+    for idx_a, pt_anc in enumerate(st.session_state.anclas_4, start=1):
+        folium.Marker(
+            location=list(pt_anc),
+            icon=folium.DivIcon(
+                html=f"<div style='background:#ff6d00; color:#fff; border:2px solid #fff; border-radius:50%; width:22px; height:22px; text-align:center; font-weight:800; font-size:12px; line-height:18px;'>{idx_a}</div>"
+            ),
+            tooltip=f"Cogollo Ancla #{idx_a}",
+        ).add_to(m)
+
     if st.session_state.nuevo_punto:
         folium.Marker(st.session_state.nuevo_punto, icon=folium.Icon(color="orange", icon="plus")).add_to(m)
 
@@ -658,7 +740,7 @@ with col_mapa:
                         (item["lat"] - clic[0]) * 111320.0,
                         (item["lon"] - clic[1]) * 111320.0 * math.cos(math.radians(clic[0])),
                     )
-                    if d_m <= 3.5:
+                    if d_m <= 3.0:
                         encontrado = idx_g
                         break
             if encontrado is not None:
