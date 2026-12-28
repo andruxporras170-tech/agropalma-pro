@@ -18,6 +18,7 @@ import pystac_client
 import rasterio
 from rasterio.mask import mask
 import requests
+from scipy.spatial import Delaunay
 from shapely.geometry import Point, Polygon
 from skimage.feature import peak_local_max
 from skimage.filters import gaussian
@@ -412,7 +413,7 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0, potencia=2.0):
     plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
     plt.close(fig)
     return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", [[min_lat, min_lon], [max_lat, max_lon]], vmin, vmax
-# --- IA DE COGOLLOS, MALLA TRESBOLILLO Y EXPORTACIÓN KML ---
+# --- IA DE COGOLLOS (DoG), MALLA TRIANGULAR EQUILÁTERA Y EXPORTACIÓN KML ---
 def _deg2num(lat_deg, lon_deg, zoom):
     lat_rad = math.radians(lat_deg)
     n = 2.0 ** zoom
@@ -426,7 +427,7 @@ def _num2deg(xtile, ytile, zoom):
     lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
     return math.degrees(lat_rad), lon_deg
 
-def generar_conteo_tresbolillo_kml(geom_poligono, finca_destino, lote_destino, distancia_m=8.8, ancla_latlon=None, angulo_deg=0.0):
+def generar_conteo_tresbolillo_kml(geom_poligono, finca_destino, lote_destino, distancia_m=9.0, ancla_latlon=None, angulo_deg=0.0):
     gdf_poly = gpd.GeoDataFrame([{"geometry": geom_poligono}], crs="EPSG:4326").to_crs(epsg=32618)
     poly_utm = gdf_poly.geometry.iloc[0]
     minx, miny, maxx, maxy = poly_utm.bounds
@@ -470,7 +471,7 @@ def generar_conteo_tresbolillo_kml(geom_poligono, finca_destino, lote_destino, d
                     "Numero": str(idx_p),
                     "Estado": "Sana",
                     "Caso": "",
-                    "Origen": "KML Tresbolillo",
+                    "Origen": "Malla Tresbolillo",
                     "Lat": round(float(pt_wgs.y), 7),
                     "Lon": round(float(pt_wgs.x), 7),
                     "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -482,12 +483,12 @@ def detectar_cogollos_ia_satelite(
     geom_poligono,
     finca_destino,
     lote_destino,
-    dist_min_m=6.8,
-    sensibilidad=0.36,
-    dist_malla_m=8.8,
+    dist_min_m=7.0,
+    sensibilidad=0.55,
+    dist_malla_m=9.0,
     ancla_latlon=None,
     angulo_deg=0.0,
-    detectar_fallas_malla=True,
+    detectar_fallas_malla=False,
     zoom=19,
 ):
     minx, miny, maxx, maxy = geom_poligono.bounds
@@ -517,20 +518,26 @@ def detectar_cogollos_ia_satelite(
 
     arr = np.asarray(lienzo, dtype=np.float32) / 255.0
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-    vigor = gaussian(2.0 * g - r - b, sigma=1.8)
+
+    exg = 2.0 * g - r - b
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    copa_score = 0.65 * exg + 0.35 * lum
 
     lat_norte, lon_oeste = _num2deg(x_min, y_min, zoom)
     lat_sur, lon_este = _num2deg(x_max + 1, y_max + 1, zoom)
-
     lat_media = (lat_norte + lat_sur) / 2.0
     m_por_px = (156543.03392 * math.cos(math.radians(lat_media))) / (2 ** zoom)
-    min_dist_px = max(3, int(round(dist_min_m / m_por_px)))
 
-    v_min, v_max = float(np.percentile(vigor, 5)), float(np.percentile(vigor, 99))
-    umbral = v_min + sensibilidad * (v_max - v_min)
+    sigma_centro = max(1.2, (dist_malla_m * 0.22) / m_por_px)
+    sigma_fondo = max(3.5, (dist_malla_m * 0.55) / m_por_px)
+    respuesta_cogollo = gaussian(copa_score, sigma=sigma_centro) - 0.5 * gaussian(copa_score, sigma=sigma_fondo)
 
-    picos = peak_local_max(vigor, min_distance=min_dist_px, threshold_abs=umbral)
-    alto_px, ancho_px = vigor.shape
+    min_dist_px = max(4, int(round(dist_min_m / m_por_px)))
+    v_min, v_max = float(np.percentile(respuesta_cogollo, 10)), float(np.percentile(respuesta_cogollo, 99))
+    umbral = v_min + (1.0 - sensibilidad) * 0.45 * (v_max - v_min)
+
+    picos = peak_local_max(respuesta_cogollo, min_distance=min_dist_px, threshold_abs=umbral)
+    alto_px, ancho_px = respuesta_cogollo.shape
 
     pts_detectados, valores_pico = [], []
     for py, px in picos:
@@ -539,89 +546,82 @@ def detectar_cogollos_ia_satelite(
         if geom_poligono.contains(Point(lon, lat)):
             y0, y1 = max(0, py - 2), min(alto_px, py + 3)
             x0, x1 = max(0, px - 2), min(ancho_px, px + 3)
-            intensidad_copa = float(np.mean(vigor[y0:y1, x0:x1]))
-            pts_detectados.append((lon, lat, intensidad_copa))
-            valores_pico.append(intensidad_copa)
+            vigor_copa = float(np.mean(exg[y0:y1, x0:x1]))
+            pts_detectados.append((lon, lat, vigor_copa))
+            valores_pico.append(vigor_copa)
 
-    umbral_joven = float(np.percentile(valores_pico, 22)) if len(valores_pico) > 5 else umbral
+    umbral_joven = float(np.percentile(valores_pico, 18)) if len(valores_pico) > 5 else 0.0
     fecha_hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    if detectar_fallas_malla:
-        nodos_malla = generar_conteo_tresbolillo_kml(
-            geom_poligono, finca_destino, lote_destino, dist_malla_m, ancla_latlon, angulo_deg
-        )
-        if not nodos_malla:
+    if not detectar_fallas_malla:
+        if not pts_detectados:
             return []
+        pts_detectados.sort(key=lambda c: (round(c[0], 4), c[1]))
+        nuevas, linea_idx, palma_idx, x_ref = [], 1, 1, pts_detectados[0][0]
+        for lon, lat, vig in pts_detectados:
+            if abs(lon - x_ref) > 0.000045:
+                linea_idx += 1
+                palma_idx = 1
+                x_ref = lon
+            nuevas.append({
+                "Codigo": f"{linea_idx}·{palma_idx}",
+                "Finca": finca_destino,
+                "Lote": lote_destino,
+                "Linea": linea_idx,
+                "Numero": str(palma_idx),
+                "Estado": "Palma Joven" if vig < umbral_joven else "Sana",
+                "Caso": "",
+                "Origen": "IA Cogollo",
+                "Lat": round(float(lat), 7),
+                "Lon": round(float(lon), 7),
+                "Fecha": fecha_hoy,
+            })
+            palma_idx += 1
+        return nuevas
 
-        gdf_nodos = gpd.GeoDataFrame(
-            nodos_malla,
-            geometry=[Point(n["Lon"], n["Lat"]) for n in nodos_malla],
+    nodos_malla = generar_conteo_tresbolillo_kml(
+        geom_poligono, finca_destino, lote_destino, dist_malla_m, ancla_latlon, angulo_deg
+    )
+    if not nodos_malla:
+        return []
+
+    gdf_nodos = gpd.GeoDataFrame(
+        nodos_malla,
+        geometry=[Point(n["Lon"], n["Lat"]) for n in nodos_malla],
+        crs="EPSG:4326",
+    ).to_crs(epsg=32618)
+
+    if pts_detectados:
+        gdf_ia = gpd.GeoDataFrame(
+            {"vigor": [p[2] for p in pts_detectados]},
+            geometry=[Point(p[0], p[1]) for p in pts_detectados],
             crs="EPSG:4326",
         ).to_crs(epsg=32618)
+        coords_ia = np.array([(g.x, g.y) for g in gdf_ia.geometry])
+        vigores_ia = gdf_ia["vigor"].values
+    else:
+        coords_ia = np.empty((0, 2))
+        vigores_ia = np.array([])
 
-        if pts_detectados:
-            gdf_ia = gpd.GeoDataFrame(
-                {"vigor": [p[2] for p in pts_detectados]},
-                geometry=[Point(p[0], p[1]) for p in pts_detectados],
-                crs="EPSG:4326",
-            ).to_crs(epsg=32618)
-            coords_ia = np.array([(g.x, g.y) for g in gdf_ia.geometry])
-            vigores_ia = gdf_ia["vigor"].values
-        else:
-            coords_ia = np.empty((0, 2))
-            vigores_ia = np.array([])
-
-        radio_match = dist_malla_m * 0.52
-        resultado = []
-        for idx_n, row_n in gdf_nodos.iterrows():
-            nodo_dict = nodos_malla[idx_n].copy()
-            if len(coords_ia) > 0:
-                dists = np.hypot(coords_ia[:, 0] - row_n.geometry.x, coords_ia[:, 1] - row_n.geometry.y)
-                idx_min = int(np.argmin(dists))
-                if dists[idx_min] <= radio_match:
-                    pt_wgs = gpd.GeoSeries([gdf_ia.geometry.iloc[idx_min]], crs="EPSG:32618").to_crs(epsg=4326).iloc[0]
-                    nodo_dict["Lat"] = round(float(pt_wgs.y), 7)
-                    nodo_dict["Lon"] = round(float(pt_wgs.x), 7)
-                    if vigores_ia[idx_min] < umbral_joven:
-                        nodo_dict["Estado"] = "Palma Joven"
-                        nodo_dict["Origen"] = "IA + Malla (Joven)"
-                    else:
-                        nodo_dict["Estado"] = "Sana"
-                        nodo_dict["Origen"] = "IA + Malla (Sana)"
-                else:
-                    nodo_dict["Estado"] = "Falla"
-                    nodo_dict["Origen"] = "IA + Malla (Falla)"
+    radio_match = dist_malla_m * 0.55
+    resultado = []
+    for idx_n, row_n in gdf_nodos.iterrows():
+        nodo_dict = nodos_malla[idx_n].copy()
+        if len(coords_ia) > 0:
+            dists = np.hypot(coords_ia[:, 0] - row_n.geometry.x, coords_ia[:, 1] - row_n.geometry.y)
+            idx_min = int(np.argmin(dists))
+            if dists[idx_min] <= radio_match:
+                pt_wgs = gpd.GeoSeries([gdf_ia.geometry.iloc[idx_min]], crs="EPSG:32618").to_crs(epsg=4326).iloc[0]
+                nodo_dict["Lat"] = round(float(pt_wgs.y), 7)
+                nodo_dict["Lon"] = round(float(pt_wgs.x), 7)
+                nodo_dict["Estado"] = "Palma Joven" if vigores_ia[idx_min] < umbral_joven else "Sana"
             else:
                 nodo_dict["Estado"] = "Falla"
-                nodo_dict["Origen"] = "IA + Malla (Falla)"
-            nodo_dict["Fecha"] = fecha_hoy
-            resultado.append(nodo_dict)
-        return resultado
-
-    if not pts_detectados:
-        return []
-    pts_detectados.sort(key=lambda c: (round(c[0], 4), c[1]))
-    nuevas, linea_idx, palma_idx, x_ref = [], 1, 1, pts_detectados[0][0]
-    for lon, lat, vig in pts_detectados:
-        if abs(lon - x_ref) > 0.000045:
-            linea_idx += 1
-            palma_idx = 1
-            x_ref = lon
-        nuevas.append({
-            "Codigo": f"{linea_idx}·{palma_idx}",
-            "Finca": finca_destino,
-            "Lote": lote_destino,
-            "Linea": linea_idx,
-            "Numero": str(palma_idx),
-            "Estado": "Palma Joven" if vig < umbral_joven else "Sana",
-            "Caso": "",
-            "Origen": "IA Cogollos",
-            "Lat": round(float(lat), 7),
-            "Lon": round(float(lon), 7),
-            "Fecha": fecha_hoy,
-        })
-        palma_idx += 1
-    return nuevas
+        else:
+            nodo_dict["Estado"] = "Falla"
+        nodo_dict["Fecha"] = fecha_hoy
+        resultado.append(nodo_dict)
+    return resultado
 
 def importar_csv_vitaia(df_csv, incluir_quitadas=False):
     nuevas_palmas, nuevos_casos = [], []
@@ -824,7 +824,7 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
     st.stop()
 
 # ==============================================================================
-# VISTA 2: OPERACIÓN DE LOTE (MISMO MAPA DE FINCAS + PANELES LATERALES)
+# VISTA 2: OPERACIÓN DE LOTE (MISMO MAPA DE FINCAS + MALLA TRIANGULAR EQUILÁTERA)
 # ==============================================================================
 fincas_disp = list(st.session_state.fincas_db.keys()) or sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
 idx_finca_def = fincas_disp.index(st.session_state.get("finca_activa")) if st.session_state.get("finca_activa") in fincas_disp else 0
@@ -1009,7 +1009,7 @@ if col_der_panel is not None:
 
                 if p_act == "Capas":
                     st.session_state.sw_puntos = st.toggle("🌴 Puntos de palmas", value=st.session_state.sw_puntos)
-                    st.session_state.ver_malla_guia = st.toggle("📐 Líneas de malla guía", value=st.session_state.ver_malla_guia)
+                    st.session_state.ver_malla_guia = st.toggle("📐 Malla triangular equilátera", value=st.session_state.ver_malla_guia)
                     st.session_state.sw_numeros = st.toggle("🔢 Etiquetas línea·palma", value=st.session_state.sw_numeros)
                     st.session_state.sw_satelite = st.toggle("🛰️ Vigor del satélite", value=st.session_state.sw_satelite)
                     lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
@@ -1023,7 +1023,7 @@ if col_der_panel is not None:
                         st.bar_chart(pd.DataFrame(palmas_lote).groupby("Estado").size(), color="#1de9b6")
 
                 elif p_act == "Conteo":
-                    st.session_state.ver_malla_guia = st.toggle("📐 Mostrar líneas de malla guía", value=st.session_state.ver_malla_guia)
+                    st.session_state.ver_malla_guia = st.toggle("📐 Malla triangular equilátera", value=st.session_state.ver_malla_guia)
                     reemplazar_ant = st.checkbox("Reemplazar conteo anterior del lote", value=True)
                     ancla_actual = st.session_state.punto_pendiente or st.session_state.ultimo_clic
                     if ancla_actual:
@@ -1032,13 +1032,13 @@ if col_der_panel is not None:
                         st.caption("💡 Toca un cogollo en el mapa para anclar la malla.")
 
                     c_m1, c_m2 = st.columns(2)
-                    dist_malla = c_m1.number_input("Marco (m):", 6.0, 12.0, 8.8, 0.1)
+                    dist_malla = c_m1.number_input("Marco (m):", 6.0, 12.0, 9.0, 0.1)
                     ang_malla = c_m2.number_input("Ángulo (°):", -90, 90, 0, 1)
-                    sens_ia = st.slider("Sensibilidad IA (Sana vs Falla):", 0.15, 0.75, 0.36, 0.04)
-                    usar_malla_ia = st.checkbox("Cruzar IA con malla (Sanas, Jóvenes y Fallas)", value=True)
+                    sens_ia = st.slider("Sensibilidad IA (Cogollos):", 0.15, 0.85, 0.55, 0.05)
+                    usar_malla_ia = st.checkbox("Forzar malla teórica (requiere cogollo ancla y ángulo)", value=False)
 
-                    if geom_lote_act is not None and st.button("🤖 Clasificar Sanas, Jóvenes y Fallas", type="primary", use_container_width=True):
-                        with st.spinner("Ejecutando IA y cruzando malla tresbolillo..."):
+                    if geom_lote_act is not None and st.button("🤖 Contar Cogollos y Malla", type="primary", use_container_width=True):
+                        with st.spinner("Detectando cogollos y construyendo triángulos equiláteros..."):
                             if reemplazar_ant:
                                 st.session_state.palmas_db = [
                                     p for p in st.session_state.palmas_db
@@ -1048,7 +1048,7 @@ if col_der_panel is not None:
                                 geom_lote_act,
                                 finca_sel,
                                 lote_sel,
-                                dist_min_m=round(dist_malla * 0.75, 1),
+                                dist_min_m=round(dist_malla * 0.78, 1),
                                 sensibilidad=sens_ia,
                                 dist_malla_m=dist_malla,
                                 ancla_latlon=ancla_actual,
@@ -1131,7 +1131,7 @@ if col_der_panel is not None:
                         st.download_button("🌴 VitaIA (.csv)", exportar_formato_vitaia(df_exp).encode("utf-8"), f"VitaIA_{finca_sel}.csv", "text/csv", use_container_width=True)
                         st.download_button("🗺️ QGIS (.geojson)", exportar_a_geojson(df_exp).encode("utf-8"), f"Censo_{finca_sel}.geojson", "application/json", use_container_width=True)
 
-# --- MAPA CENTRAL UNIFICADO (EXACTO AL DE FINCAS: width=1150, height=680) ---
+# --- MAPA CENTRAL UNIFICADO ---
 with col_mapa:
     mapa = folium.Map(location=centro_lote, zoom_start=17, max_zoom=21)
     host_g = "mt1." + "google.com"
@@ -1180,19 +1180,39 @@ with col_mapa:
         if len(st.session_state.track_puntos) >= 2:
             folium.PolyLine(st.session_state.track_puntos, color="#ffab00", weight=4, dash_array="6").add_to(mapa)
 
-    # Malla guía tresbolillo para ubicación en campo
-    if st.session_state.ver_malla_guia and palmas_lote:
-        df_m = pd.DataFrame(palmas_lote)
-        for _, grp_l in df_m.groupby("Linea"):
-            if len(grp_l) >= 2:
-                grp_ord = grp_l.sort_values(by="Lat")
+    # Malla triangular equilátera (Delaunay filtrado al marco de siembra)
+    if st.session_state.ver_malla_guia and len(palmas_lote) >= 4:
+        pts_arr = np.array([[p["Lon"], p["Lat"]] for p in palmas_lote])
+        try:
+            tri = Delaunay(pts_arr)
+            aristas = set()
+            for simplex in tri.simplices:
+                for i in range(3):
+                    a, b = sorted((int(simplex[i]), int(simplex[(i + 1) % 3])))
+                    aristas.add((a, b))
+
+            lat_ref = float(np.mean(pts_arr[:, 1]))
+            m_lat = 111320.0
+            m_lon = 111320.0 * math.cos(math.radians(lat_ref))
+            segmentos_tri = []
+            for a, b in aristas:
+                dx_m = (pts_arr[a, 0] - pts_arr[b, 0]) * m_lon
+                dy_m = (pts_arr[a, 1] - pts_arr[b, 1]) * m_lat
+                dist_m = math.hypot(dx_m, dy_m)
+                if 5.5 <= dist_m <= 12.5:
+                    segmentos_tri.append([
+                        [float(pts_arr[a, 1]), float(pts_arr[a, 0])],
+                        [float(pts_arr[b, 1]), float(pts_arr[b, 0])],
+                    ])
+            if segmentos_tri:
                 folium.PolyLine(
-                    list(zip(grp_ord["Lat"], grp_ord["Lon"])),
+                    segmentos_tri,
                     color="#00e5ff",
-                    weight=1.2,
-                    opacity=0.45,
-                    dash_array="4, 4",
+                    weight=1.1,
+                    opacity=0.50,
                 ).add_to(mapa)
+        except Exception:
+            pass
 
     if st.session_state.sw_puntos and palmas_lote:
         colores_est = {
