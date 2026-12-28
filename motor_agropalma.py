@@ -24,7 +24,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 # ==============================================================================
-# ETAPA 10: SINCRONIZACIÓN CON NUBE GITHUB
+# SINCRONIZACIÓN CON NUBE GITHUB
 # ==============================================================================
 def _url_nube(repo, archivo="base_datos_pruebas_agropalma.json"):
     return "https://api." + "github.com" + "/repos/" + f"{repo}/contents/{archivo}"
@@ -72,51 +72,82 @@ def guardar_en_nube(token, repo, payload_dict):
         return False, str(e)
 
 # ==============================================================================
-# ETAPA 2: POLÍGONOS, 4 ANCLAS E IA COGOLLOS EN REGVEN / UTM 19N (EPSG:2202)
+# LECTOR ROBUSTO DE POLÍGONOS KML (TODAS LAS CARPETAS) Y GEOJSON -> EPSG:2202
 # ==============================================================================
 def leer_poligonos_regven(archivo_texto, nombre_defecto="Lote 1"):
-    tmp_path = None
-    gdf = gpd.GeoDataFrame()
-    try:
-        sufijo = ".kml" if "<kml" in archivo_texto.lower() else ".geojson"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=sufijo, mode="w", encoding="utf-8") as tmp:
-            tmp.write(archivo_texto)
-            tmp_path = tmp.name
-        gdf = gpd.read_file(tmp_path)
-    except Exception:
+    filas = []
+    es_kml = "<kml" in archivo_texto.lower() or "<placemark" in archivo_texto.lower()
+
+    # 1. Lector XML directo para KML (recorre TODAS las carpetas y Placemarks sin perder ninguno)
+    if es_kml:
         try:
             root = ET.fromstring(archivo_texto)
-            filas = []
             for idx, pm in enumerate(root.findall(".//{*}Placemark")):
-                nom = pm.find("{*}name")
-                coords = pm.find(".//{*}coordinates")
-                if coords is not None and coords.text:
-                    pts = [
-                        (float(p.split(",")[0]), float(p.split(",")[1]))
-                        for p in coords.text.strip().split()
-                        if len(p.split(",")) >= 2
-                    ]
-                    if len(pts) >= 3:
-                        filas.append({"Name": (nom.text or f"Lote {idx+1}").strip(), "geometry": Polygon(pts)})
-            gdf = gpd.GeoDataFrame(filas, crs="EPSG:4326")
+                nom_el = pm.find("{*}name")
+                nom = nom_el.text.strip() if (nom_el is not None and nom_el.text) else f"{nombre_defecto} - Lote {idx + 1}"
+                for poly_el in pm.findall(".//{*}Polygon"):
+                    coords_el = poly_el.find(".//{*}outerBoundaryIs//{*}coordinates")
+                    if coords_el is None:
+                        coords_el = poly_el.find(".//{*}coordinates")
+                    if coords_el is not None and coords_el.text:
+                        pts = []
+                        for token in coords_el.text.strip().split():
+                            partes = token.split(",")
+                            if len(partes) >= 2:
+                                try:
+                                    pts.append((float(partes[0]), float(partes[1])))
+                                except ValueError:
+                                    continue
+                        if len(pts) >= 3:
+                            filas.append({"Name": nom, "geometry": Polygon(pts)})
+        except Exception:
+            filas = []
+
+    if filas:
+        gdf = gpd.GeoDataFrame(filas, crs="EPSG:4326")
+    else:
+        # 2. Respaldo con GeoPandas (para GeoJSON o KML complejos)
+        tmp_path = None
+        try:
+            sufijo = ".kml" if es_kml else ".geojson"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=sufijo, mode="w", encoding="utf-8") as tmp:
+                tmp.write(archivo_texto)
+                tmp_path = tmp.name
+            gdf = gpd.read_file(tmp_path)
         except Exception:
             return gpd.GeoDataFrame()
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     if gdf.empty:
         return gpd.GeoDataFrame()
-    gdf = gdf.to_crs(epsg=4326)
+
+    if gdf.crs is None:
+        gdf = gdf.set_crs(epsg=4326)
+    else:
+        gdf = gdf.to_crs(epsg=4326)
+
     gdf = gdf[gdf.geometry.geom_type.isin(["Polygon", "MultiPolygon"])].copy()
     if gdf.empty:
         return gpd.GeoDataFrame()
-    gdf["geometry"] = gdf["geometry"].buffer(0)
-    if "Name" not in gdf.columns:
-        gdf["Name"] = [f"{nombre_defecto} ({i+1})" if len(gdf) > 1 else nombre_defecto for i in range(len(gdf))]
-    else:
-        gdf["Name"] = gdf["Name"].fillna(nombre_defecto).astype(str).str.strip()
 
+    gdf["geometry"] = gdf["geometry"].buffer(0)
+
+    # Normalizar nombres únicos por lote
+    col_nom = next((c for c in ["Name", "name", "LOTE", "lote", "Nombre", "nombre"] if c in gdf.columns), None)
+    nombres_limpios = []
+    vistos = {}
+    for i, row in gdf.iterrows():
+        raw_n = str(row[col_nom]).strip() if (col_nom and pd.notna(row[col_nom]) and str(row[col_nom]).strip()) else f"{nombre_defecto} {len(nombres_limpios) + 1}"
+        if raw_n in vistos:
+            vistos[raw_n] += 1
+            raw_n = f"{raw_n} ({vistos[raw_n]})"
+        else:
+            vistos[raw_n] = 1
+        nombres_limpios.append(raw_n)
+
+    gdf["Name"] = nombres_limpios
     gdf_regven = gdf.to_crs(epsg=2202)
     gdf["Ha"] = (gdf_regven.geometry.area / 10000.0).round(2)
     centroides_wgs = gdf_regven.geometry.centroid.to_crs(epsg=4326)
@@ -124,6 +155,9 @@ def leer_poligonos_regven(archivo_texto, nombre_defecto="Lote 1"):
     gdf["lon"] = centroides_wgs.x
     return gdf[["Name", "Ha", "lat", "lon", "geometry"]]
 
+# ==============================================================================
+# CALIBRACIÓN 4 ANCLAS, MALLA AL TRESBOLILLO E IA COGOLLOS (EPSG:2202)
+# ==============================================================================
 def calibrar_con_4_anclas(anclas_latlon, dist_base=8.85, ang_base=11.5):
     pts_utm = gpd.GeoSeries([Point(lon, lat) for lat, lon in anclas_latlon], crs="EPSG:4326").to_crs(epsg=2202)
     coords = np.array([(p.x, p.y) for p in pts_utm])
@@ -309,7 +343,7 @@ def construir_segmentos_malla(palmas_lista, max_m=12.5):
     return segs
 
 # ==============================================================================
-# ETAPA 9: SATÉLITE SENTINEL-2 (NDVI), SUELO (SOILGRIDS) Y CLIMA
+# SATÉLITE SENTINEL-2 (NDVI), SUELO (SOILGRIDS) Y CLIMA
 # ==============================================================================
 @st.cache_data(ttl=1800, show_spinner=False)
 def obtener_clima_lote(lat, lon):
@@ -377,7 +411,7 @@ def obtener_ndvi_sentinel(bounds_wgs84, geom_wgs84_json):
         return None, "Error Sentinel"
 
 # ==============================================================================
-# ETAPAS 3, 4 Y 8: VISOR GPS AVATAR + LÁMPARA + TRACK + CANALES Y NOTAS
+# VISOR GPS AVATAR + LÁMPARA + TRACK + CANALES Y NOTAS
 # ==============================================================================
 def render_visor_campo_avanzado(
     centro_lat,
@@ -496,14 +530,12 @@ def render_visor_campo_avanzado(
             map.fitBounds(capaPoly.getBounds());
           }}
 
-          // Canales y Vías dibujados (Etapa 8)
           const canales = {canales_json};
           canales.forEach(c => {{
             L.polyline(c.coords, {{ color: '#00b0ff', weight: 3.5, dashArray: '8, 4' }})
               .bindTooltip(`💧 ${{c.nombre}} (${{c.metros}} m)`).addTo(map);
           }});
 
-          // Notas de campo (Etapa 8)
           const notas = {notas_json};
           notas.forEach(n => {{
             L.marker([n.lat, n.lon]).bindPopup(`📝 <b>Nota:</b> ${{n.texto}}`).addTo(map);
