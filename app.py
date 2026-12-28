@@ -685,67 +685,6 @@ def detectar_cogollos_ia_satelite(
         })
         palma_idx += 1
     return nuevas
-
-            except Exception:
-                pass
-
-    arr = np.asarray(lienzo, dtype=np.float32) / 255.0
-    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-
-    # Índice Excess Green (ExG) + Luminancia del cogollo central
-    exg = 2.0 * g - r - b
-    vigor = gaussian(exg, sigma=1.8)
-
-    lat_norte, lon_oeste = _num2deg(x_min, y_min, zoom)
-    lat_sur, lon_este = _num2deg(x_max + 1, y_max + 1, zoom)
-
-    # Resolución en metros por píxel
-    lat_media = (lat_norte + lat_sur) / 2.0
-    m_por_px = (156543.03392 * math.cos(math.radians(lat_media))) / (2 ** zoom)
-    min_dist_px = max(3, int(round(dist_min_m / m_por_px)))
-
-    v_min, v_max = float(np.percentile(vigor, 5)), float(np.percentile(vigor, 99))
-    umbral = v_min + sensibilidad * (v_max - v_min)
-
-    picos = peak_local_max(vigor, min_distance=min_dist_px, threshold_abs=umbral)
-    alto_px, ancho_px = vigor.shape
-
-    pts_detectados = []
-    for py, px in picos:
-        lon = lon_oeste + (px / ancho_px) * (lon_este - lon_oeste)
-        lat = lat_norte - (py / alto_px) * (lat_norte - lat_sur)
-        pt = Point(lon, lat)
-        if geom_poligono.contains(pt):
-            pts_detectados.append((lon, lat))
-
-    if not pts_detectados:
-        return []
-
-    # Ordenar por líneas de siembra (oeste a este) y numerar
-    pts_detectados.sort(key=lambda c: (round(c[0], 4), c[1]))
-    nuevas, linea_idx, palma_idx, x_ref = [], 1, 1, pts_detectados[0][0]
-    for lon, lat in pts_detectados:
-        if abs(lon - x_ref) > 0.000045:
-            linea_idx += 1
-            palma_idx = 1
-            x_ref = lon
-        nuevas.append({
-            "Codigo": f"{linea_idx}·{palma_idx}",
-            "Finca": finca_destino,
-            "Lote": lote_destino,
-            "Linea": linea_idx,
-            "Numero": str(palma_idx),
-            "Estado": "Sana",
-            "Caso": "",
-            "Origen": "IA Cogollos",
-            "Lat": round(float(lat), 7),
-            "Lon": round(float(lon), 7),
-            "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        })
-        palma_idx += 1
-    return nuevas
-
-
 def importar_csv_vitaia(df_csv, incluir_quitadas=False):
     nuevas_palmas, nuevos_casos = [], []
     for _, r in df_csv.iterrows():
