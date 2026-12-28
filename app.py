@@ -815,13 +815,31 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
             st_folium(mapa_g, width=1150, height=680, key="mapa_fincas_vista")
     st.stop()
 # ==============================================================================
-# VISTA 2: OPERACIÓN DE LOTE (ESTILO VITA CAMPO)
+# VISTA 2: OPERACIÓN DE LOTE (PANTALLA ÚNICA SIN SCROLL + PANELES LATERALES)
 # ==============================================================================
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 0.35rem !important;
+        padding-bottom: 0.2rem !important;
+        max-height: 100vh !important;
+        overflow-y: hidden !important;
+    }
+    iframe[title="streamlit_folium.st_folium"] {
+        height: 82vh !important;
+        border-radius: 14px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 fincas_disp = list(st.session_state.fincas_db.keys()) or sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
 idx_finca_def = fincas_disp.index(st.session_state.get("finca_activa")) if st.session_state.get("finca_activa") in fincas_disp else 0
 
-# Barra Superior Estilo Breadcrumb: Fincas > FINCA > Lote
-col_b1, col_b2, col_b3 = st.columns([0.9, 1.2, 2.9])
+# Barra Superior Compacta
+col_b1, col_b2, col_b3 = st.columns([0.95, 1.15, 2.9])
 with col_b1:
     finca_sel = st.selectbox("Finca", fincas_disp, index=idx_finca_def, label_visibility="collapsed")
     st.session_state.finca_activa = finca_sel
@@ -867,287 +885,270 @@ suelo_d = obtener_suelo_completo(round(centro_lote[0], 4), round(centro_lote[1],
 
 with col_b3:
     st.markdown(
-        "<div class='top-nav' style='margin-bottom:0;'>"
-        f"<div class='nav-crumb'>🌴 Fincas &nbsp;›&nbsp; <span>{finca_sel.upper()} LOTES</span> &nbsp;›&nbsp; {lote_sel} ({ha_lote} ha)</div>"
+        "<div class='top-nav' style='margin-bottom:0; padding:6px 12px;'>"
+        f"<div class='nav-crumb'>🌴 Fincas &nbsp;›&nbsp; <span>{finca_sel.upper()}</span> &nbsp;›&nbsp; {lote_sel} ({ha_lote} ha)</div>"
         f"<div style='font-size:12px; color:#e0d4fc;'>"
         f"🌡️ <b>{clima_d['t_act']}°</b> ({clima_d['t_min']}-{clima_d['t_max']}°) &nbsp;|&nbsp; "
         f"☀️ UV <b>{clima_d['uv_act']}</b> &nbsp;|&nbsp; "
-        f"👤 Ing. Andrux Porras"
+        f"🧪 pH <b>{suelo_d['pH']}</b> &nbsp;|&nbsp; "
+        f"☁️ {st.session_state.ultima_sync.split(' ')[-1] if st.session_state.ultima_sync else 'Listo'}"
         "</div></div>",
         unsafe_allow_html=True,
     )
 
-col_izq, col_der = st.columns([1.15, 2.85])
+# Distribución dinámica: Izquierda fija | Mapa Central | Panel Lateral Derecho (si está abierto)
+if "panel_derecho" not in st.session_state:
+    st.session_state.panel_derecho = None
+if "sw_puntos" not in st.session_state:
+    st.session_state.sw_puntos = True
+if "sw_numeros" not in st.session_state:
+    st.session_state.sw_numeros = False
+if "sw_satelite" not in st.session_state:
+    st.session_state.sw_satelite = False
+if "indice_sat" not in st.session_state:
+    st.session_state.indice_sat = "NDVI (Vigor)"
+if "anio_sat" not in st.session_state:
+    st.session_state.anio_sat = "Última limpia"
+if "filtro_linea" not in st.session_state:
+    st.session_state.filtro_linea = "Todas"
+
+tiene_panel_der = (st.session_state.panel_derecho is not None) or (st.session_state.punto_pendiente is not None)
+
+if tiene_panel_der:
+    col_izq, col_mapa, col_der_panel = st.columns([1.05, 2.15, 1.15])
+else:
+    col_izq, col_mapa = st.columns([1.05, 3.30])
+    col_der_panel = None
 
 # ==============================================================================
-# PANEL IZQUIERDO: MENÚ TÁCTIL VITA CAMPO
+# LATERAL IZQUIERDO: RESUMEN COMPACTO Y ACCESOS RÁPIDOS
 # ==============================================================================
 with col_izq:
-    # Fila superior: Fincas | Recorrer | Tablero | Más
     n1, n2, n3, n4 = st.columns(4)
     if n1.button("🌴\nFincas", use_container_width=True):
         st.session_state.vista_app = "Fincas"
         st.rerun()
-    if n2.button("〰️\nRecorrer", use_container_width=True):
-        st.session_state.accion_activa = "Track"
+    if n2.button("〰️\nTrack", use_container_width=True):
+        st.session_state.panel_derecho = "Track" if st.session_state.panel_derecho != "Track" else None
+        st.rerun()
     if n3.button("⊞\nTablero", use_container_width=True):
-        st.session_state.accion_activa = "Tablero"
-    if n4.button("•••\nMás", use_container_width=True):
-        st.session_state.accion_activa = "Mas"
+        st.session_state.panel_derecho = "Tablero" if st.session_state.panel_derecho != "Tablero" else None
+        st.rerun()
+    if n4.button("🗂️\nCapas", use_container_width=True):
+        st.session_state.panel_derecho = "Capas" if st.session_state.panel_derecho != "Capas" else None
+        st.rerun()
 
-    # Tarjeta Conteo a Pie + Fallas + Sync
     fallas_count = len([p for p in palmas_lote if p["Estado"] == "Falla"])
     sanas_count = len([p for p in palmas_lote if p["Estado"] == "Sana"])
     casos_act_count = len([p for p in palmas_lote if p.get("Caso")])
 
-    c_ct1, c_ct2 = st.columns([2.2, 1])
-    with c_ct1:
-        st.markdown(
-            "<div class='card-conteo'>"
-            f"<div class='conteo-header'><span>CONTEO A PIE · {ha_lote} HA</span><span>☁️ {st.session_state.ultima_sync.split(' ')[-1] if st.session_state.ultima_sync else 'Listo'}</span></div>"
-            f"<div class='conteo-num'>{len(palmas_lote):,}<span class='conteo-sub'>palmas marcadas</span></div>"
-            f"<div class='fallas-tag'>✕ {fallas_count} fallas · ✓ {sanas_count} sanas</div>"
-            "</div>",
-            unsafe_allow_html=True,
-        )
-    with c_ct2:
-        if st.button("☁️ Sync", type="primary", use_container_width=True):
-            if guardar_en_nube():
-                st.toast("✅ Respaldado en nube")
-        if st.button("⛶ Ver", use_container_width=True):
-            st.session_state.accion_activa = "Conteo"
+    st.markdown(
+        "<div class='card-conteo' style='padding:10px 14px; margin-bottom:8px;'>"
+        f"<div class='conteo-header'><span>CONTEO A PIE · {ha_lote} HA</span><span>✓ {sanas_count} sanas</span></div>"
+        f"<div class='conteo-num' style='font-size:34px;'>{len(palmas_lote):,}<span class='conteo-sub'>palmas</span></div>"
+        f"<div class='fallas-tag'>✕ {fallas_count} fallas · 🩹 {casos_act_count} casos</div>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
 
-    # Alerta Hídrica / Estado Agronómico
     if clima_d["balance_15"] < -15:
         st.markdown(
-            "<div class='alert-card'>"
-            "<strong>🔴 Necesita atención &nbsp;·&nbsp; HOY</strong><br>"
-            f"Salió mucha más agua de la que llovió ({clima_d['lluvia_15']} vs {clima_d['et0_15']} mm): "
-            f"<strong>posible estrés hídrico ({clima_d['balance_15']} mm)</strong>."
+            "<div class='alert-card' style='padding:8px 12px; margin-bottom:8px;'>"
+            f"<strong>🔴 Estrés hídrico ({clima_d['balance_15']} mm)</strong><br>"
+            f"Lluvia 15d: {clima_d['lluvia_15']} vs ET₀: {clima_d['et0_15']} mm."
             "</div>",
             unsafe_allow_html=True,
         )
     else:
         st.markdown(
-            "<div class='ok-card'>"
-            "<strong>🟢 Estado Hídrico Estable &nbsp;·&nbsp; HOY</strong><br>"
-            f"Balance 15 días: +{clima_d['balance_15']} mm · Labores al día."
+            "<div class='ok-card' style='padding:8px 12px; margin-bottom:8px;'>"
+            f"<strong>🟢 Balance Hídrico (+{clima_d['balance_15']} mm)</strong><br>"
+            f"Lluvia 15d: {clima_d['lluvia_15']} vs ET₀: {clima_d['et0_15']} mm."
             "</div>",
             unsafe_allow_html=True,
         )
 
-    # Grupo 1: Sanidad y Plantación
-    st.markdown("<div class='sec-label'>Sanidad &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Plantación</div>", unsafe_allow_html=True)
-    g1_1, g1_2, g1_3, g1_4 = st.columns(4)
-    if g1_1.button("🩹\nCasos", use_container_width=True):
-        st.session_state.accion_activa = "Casos"
-    if g1_2.button("🐞\nPlagas", use_container_width=True):
-        st.session_state.accion_activa = "Plagas"
-    if g1_3.button("🗺️\nMapa plagas", use_container_width=True):
-        st.session_state.accion_activa = "MapaPlagas"
-    if g1_4.button("✳️\nConteo", use_container_width=True):
-        st.session_state.accion_activa = "Conteo"
+    st.markdown("<div class='sec-label'>Herramientas de Lote</div>", unsafe_allow_html=True)
+    g1, g2, g3 = st.columns(3)
+    if g1.button("✳️\nConteo", use_container_width=True):
+        st.session_state.panel_derecho = "Conteo" if st.session_state.panel_derecho != "Conteo" else None
+        st.rerun()
+    if g2.button("🐞\nSanidad", use_container_width=True):
+        st.session_state.panel_derecho = "Sanidad" if st.session_state.panel_derecho != "Sanidad" else None
+        st.rerun()
+    if g3.button("🗺️\nPlagas IDW", use_container_width=True):
+        st.session_state.panel_derecho = "MapaPlagas" if st.session_state.panel_derecho != "MapaPlagas" else None
+        st.rerun()
 
-    # Grupo 2: Mapas, Producción y Clima
-    st.markdown(f"<div class='sec-label'>Mapas (pH {suelo_d['pH']}) &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Clima & Satélite</div>", unsafe_allow_html=True)
-    g2_1, g2_2, g2_3, g2_4 = st.columns(4)
-    if g2_1.button("🌱\nSuelo", use_container_width=True):
-        st.session_state.accion_activa = "Suelo"
-    if g2_2.button("🛰️\nSatélite", use_container_width=True):
-        st.session_state.accion_activa = "Satelite"
-    if g2_3.button("🧩\nAmbientes", use_container_width=True):
-        st.session_state.accion_activa = "Ambientes"
-    if g2_4.button("🌦️\nClima", use_container_width=True):
-        st.session_state.accion_activa = "Clima"
+    g4, g5, g6 = st.columns(3)
+    if g4.button("🛰️\nSatélite", use_container_width=True):
+        st.session_state.panel_derecho = "Satelite" if st.session_state.panel_derecho != "Satelite" else None
+        st.rerun()
+    if g5.button("🌱\nSuelo", use_container_width=True):
+        st.session_state.panel_derecho = "Suelo" if st.session_state.panel_derecho != "Suelo" else None
+        st.rerun()
+    if g6.button("🌦️\nClima", use_container_width=True):
+        st.session_state.panel_derecho = "Clima" if st.session_state.panel_derecho != "Clima" else None
+        st.rerun()
 
-    # --- SUBPANEL DINÁMICO SEGÚN BOTÓN PRESIONADO ---
-    act = st.session_state.accion_activa
-    sw_puntos = True
-    sw_numeros = False
-    filtro_linea = "Todas"
-    sw_satelite = act in ["Satelite", "Ambientes"]
-    indice_sat = "Ambientes de Manejo (3 Zonas)" if act == "Ambientes" else "NDVI (Vigor)"
-    anio_sat = "Última limpia"
-    geomapa_datos = None
-
-    if act == "Conteo":
-        st.markdown("**✳️ Opciones de Conteo y Visualización**")
-        sw_puntos = st.toggle("Puntos de palmas", value=True)
-        sw_numeros = st.toggle("Etiquetas línea·palma", value=False)
-        lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
-        filtro_linea = st.selectbox("Filtrar línea:", ["Todas"] + [f"Línea {l}" for l in lineas_disp])
-        with st.expander("⚡ Conteo Automático KML / Tresbolillo"):
-            dist_s = st.number_input("Distancia siembra (m):", 6.0, 12.0, 9.0, 0.5)
-            if geom_lote_act is not None and st.button("Generar Malla Tresbolillo", type="primary", use_container_width=True):
-                st.session_state.palmas_db.extend(generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_s))
-                st.rerun()
-            up_k_pts = st.file_uploader("Importar KML de puntos:", type=["kml"], key="k_pts_lote")
-            if up_k_pts and st.button("Extraer Palmas KML", use_container_width=True):
-                txt_k = up_k_pts.getvalue().decode("utf-8", errors="ignore")
-                st.session_state.palmas_db.extend(contar_palmas_desde_kml_puntos(txt_k, finca_sel, lote_sel, geom_lote_act))
-                st.rerun()
-
-    elif act in ["Casos", "Plagas"]:
-        st.markdown("**🐞 Registro Rápido de Sanidad**")
-        plaga_sel = st.selectbox("Seleccionar novedad:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo", "Defoliador", "Marchitez Sorpresiva"])
-        if st.button("+ Registrar Novedad en Lote", type="primary", use_container_width=True):
-            st.session_state.casos_sanidad.append({
-                "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga_sel,
-            })
-            st.success(f"Registrado: {plaga_sel}")
-
-    elif act == "MapaPlagas":
-        st.markdown("**🗺️ Mapa de Calor de Plagas y Fallas (IDW)**")
-        radio_interp = st.slider("Radio de influencia (m):", 15, 120, 45, 5)
-        if len(palmas_lote) >= 3:
-            vals_l = [1.0 if (p.get("Caso") or p.get("Estado") == "Falla") else 0.0 for p in palmas_lote]
-            geomapa_datos = {
-                "lats": [p["Lat"] for p in palmas_lote],
-                "lons": [p["Lon"] for p in palmas_lote],
-                "vals": vals_l,
-                "var": "Incidencia Fitosanitaria / Fallas",
-                "radio": float(radio_interp),
-            }
-        else:
-            st.info("Marca al menos 3 palmas para generar el mapa de calor.")
-
-    elif act in ["Satelite", "Ambientes"]:
-        st.markdown("**🛰️ Vigor del Satélite (Sentinel-2)**")
-        indice_sat = st.selectbox(
-            "Índice espectral:",
-            ["NDVI (Vigor)", "NDRE (Clorofila / N)", "NDWI (Estrés Hídrico)", "Ambientes de Manejo (3 Zonas)"],
-            index=3 if act == "Ambientes" else 0,
-        )
-        anio_sat = st.selectbox("Imagen:", ["Última limpia", "2025", "2024"])
-
-    elif act == "Suelo":
-        st.markdown("**🌱 Suelo · Textura y Química (0 a 30 cm)**")
-        st.info(
-            f"• **pH:** {suelo_d['pH']} · **CIC:** {suelo_d['CIC']} cmol(+)/kg\n"
-            f"• **Materia Orgánica:** {suelo_d['MO']}% (CO: {suelo_d['CO']} g/kg)\n"
-            f"• **Textura:** Arcilla {suelo_d['Arcilla']}% · Arena {suelo_d['Arena']}% · Limo {suelo_d['Limo']}%"
-        )
-
-    elif act == "Track":
-        st.markdown("**〰️ Recorrido / Track GPS en Campo**")
-        c_tr1, c_tr2 = st.columns(2)
-        if c_tr1.button("▶️ Iniciar Track" if not st.session_state.track_activo else "⏹️ Finalizar Track", type="primary", use_container_width=True):
-            if not st.session_state.track_activo:
-                st.session_state.track_activo = True
-                st.session_state.track_puntos = [centro_lote]
-            else:
-                if len(st.session_state.track_puntos) >= 2:
-                    st.session_state.tracks_db.append({
-                        "Fecha": datetime.now().strftime("%d/%m %H:%M"),
-                        "Finca": finca_sel, "Lote": lote_sel,
-                        "Puntos": st.session_state.track_puntos,
-                    })
-                st.session_state.track_activo = False
-            st.rerun()
-        if c_tr2.button("📍 Marcar Vértice", use_container_width=True, disabled=not st.session_state.track_activo):
-            st.session_state.track_puntos.append(st.session_state.punto_pendiente or centro_lote)
-            st.toast("Vértice añadido al track")
-        st.caption(f"Puntos en track actual: {len(st.session_state.track_puntos)} · Tracks guardados: {len(st.session_state.tracks_db)}")
-
-    elif act == "Mas":
-        st.markdown("**📤 Exportar e Importar Datos**")
-        if st.session_state.palmas_db:
-            df_exp = pd.DataFrame(st.session_state.palmas_db)
-            st.download_button("🌴 Exportar VitaIA (.csv)", exportar_formato_vitaia(df_exp).encode("utf-8"), f"VitaIA_{finca_sel}.csv", "text/csv", use_container_width=True)
-            st.download_button("🌍 Exportar Google Earth (.kml)", exportar_a_kml(df_exp, finca_sel).encode("utf-8"), f"Censo_{finca_sel}.kml", "text/csv", use_container_width=True)
-            st.download_button("🗺️ Exportar QGIS (.geojson)", exportar_a_geojson(df_exp).encode("utf-8"), f"Censo_{finca_sel}.geojson", "application/json", use_container_width=True)
+    st.markdown("<div style='margin-top:6px;'></div>", unsafe_allow_html=True)
+    cs1, cs2 = st.columns(2)
+    if cs1.button("☁️ Guardar", type="primary", use_container_width=True):
+        if guardar_en_nube():
+            st.toast("✅ Sincronizado en GitHub")
+    if cs2.button("📤 Exportar", use_container_width=True):
+        st.session_state.panel_derecho = "Exportar" if st.session_state.panel_derecho != "Exportar" else None
+        st.rerun()
 
 # ==============================================================================
-# COLUMNA DERECHA: TABLERO DEL LOTE, PANEL CAPAS Y MAPA INTERACTIVO
+# LATERAL DERECHO DESPLEGABLE (OPCIONES, TABLERO, CAPAS, REGISTRO DE PALMA)
 # ==============================================================================
-with col_der:
-    # --- PANEL TABLERO DEL LOTE (COMO CAPTURA 1) ---
-    if st.session_state.accion_activa == "Tablero":
-        st.markdown("<div class='tablero-box'>", unsafe_allow_html=True)
-        ct_top1, ct_top2 = st.columns([4, 1])
-        ct_top1.markdown(f"### ⊞ Tablero del lote · {lote_sel}")
-        if ct_top2.button("✕ Cerrar", use_container_width=True):
-            st.session_state.accion_activa = "Conteo"
-            st.rerun()
+geomapa_datos = None
+if col_der_panel is not None:
+    with col_der_panel:
+        with st.container(height=610, border=True):
+            # Si tocó un punto en el mapa, prioriza el registro rápido de palma
+            if st.session_state.punto_pendiente:
+                lat_n, lon_n = st.session_state.punto_pendiente
+                palmas_en_linea = [p for p in palmas_lote if p["Linea"] == st.session_state.linea_actual]
+                sig_num = len(palmas_en_linea) + 1
 
-        tab_nov, tab_zon, tab_cli = st.tabs(["Novedades", "Zonas", "Clima"])
+                c_hd1, c_hd2 = st.columns([3, 1])
+                c_hd1.markdown("**🌴 Marcar Palma**")
+                if c_hd2.button("✕", key="cerrar_pt", use_container_width=True):
+                    st.session_state.punto_pendiente = None
+                    st.rerun()
 
-        with tab_nov:
-            st.caption(f"● Con lo que hay en este equipo (respaldado: {st.session_state.ultima_sync}).")
-            st.markdown(
-                f"<div class='alert-card'><strong>{fallas_count} fallas detectadas</strong> en el lote ({ha_lote} ha) · "
-                f"{round((fallas_count / max(len(palmas_lote), 1)) * 100, 1)}% de incidencia.</div>",
-                unsafe_allow_html=True,
-            )
-            st1, st2, st3 = st.columns(3)
-            st1.markdown(f"<div class='stat-tile'><div class='stat-num'>{fallas_count + casos_act_count}</div><div class='stat-lbl'>palmas con novedad</div></div>", unsafe_allow_html=True)
-            st2.markdown(f"<div class='stat-tile'><div class='stat-num'>{casos_act_count}</div><div class='stat-lbl'>casos activos</div></div>", unsafe_allow_html=True)
-            st3.markdown(f"<div class='stat-tile'><div class='stat-num'>{sanas_count}</div><div class='stat-lbl'>palmas en pie</div></div>", unsafe_allow_html=True)
+                st.caption(f"📍 {lat_n}, {lon_n}")
+                cb1, cb2, cb3 = st.columns([0.8, 1.6, 0.8])
+                cb1.button("➖", on_click=restar_linea, use_container_width=True)
+                cb2.markdown(f"<div class='linea-pill'>L{st.session_state.linea_actual} · #{sig_num}</div>", unsafe_allow_html=True)
+                cb3.button("➕", on_click=sumar_linea, use_container_width=True)
 
-            st.markdown("**POR CÓDIGO Y ESTADO DEL CASO**")
-            st.progress(min(fallas_count / max(len(palmas_lote), 1), 1.0), text=f"🔴 Falla: {fallas_count} puestos vacíos")
+                est_sel = st.selectbox("Estado", ["Sana", "Falla", "Resiembra", "Por confirmar"])
+                caso_sel = st.selectbox("Novedad / Plaga", ["", "PC", "Rata", "Flecha", "Anillo Rojo", "Defoliador"])
 
-            st.markdown("**POR PERSONA Y DÍA · últimos 14 días**")
-            cp1, cp2 = st.columns([3, 1])
-            cp1.markdown(f"**Ing. Andrux Porras** — Revisiones: {len(palmas_lote)} · Con novedad: {fallas_count + casos_act_count}")
-            if cp2.button("Ver track 〰️", use_container_width=True):
-                st.session_state.ver_track_mapa = True
-                st.session_state.accion_activa = "Conteo"
-                st.rerun()
+                if st.button("✅ Guardar Palma", type="primary", use_container_width=True):
+                    guardar_palma(finca_sel, lote_sel, st.session_state.linea_actual, sig_num, est_sel, caso_sel, lat_n, lon_n)
+                    st.rerun()
 
-        with tab_zon:
-            if palmas_lote:
-                df_z = pd.DataFrame(palmas_lote)
-                st.bar_chart(df_z.groupby("Linea").size(), color="#1de9b6")
-            else:
-                st.info("No hay palmas marcadas para agrupar por zonas/líneas.")
+            # Paneles laterales según botón elegido
+            elif st.session_state.panel_derecho:
+                p_act = st.session_state.panel_derecho
+                ch1, ch2 = st.columns([3.2, 1])
+                ch1.markdown(f"**{p_act}**")
+                if ch2.button("✕", key="cerrar_panel_der", use_container_width=True):
+                    st.session_state.panel_derecho = None
+                    st.rerun()
 
-        with tab_cli:
-            st.write(f"**Lluvia últimos 15 días:** {clima_d['lluvia_15']} mm | **Evapotranspiración (ET₀):** {clima_d['et0_15']} mm")
-            if clima_d["semana"]:
-                cols_s = st.columns(len(clima_d["semana"]))
-                for idx_d, d_inf in enumerate(clima_d["semana"]):
-                    with cols_s[idx_d]:
+                if p_act == "Capas":
+                    st.session_state.sw_puntos = st.toggle("🌴 Puntos de palmas", value=st.session_state.sw_puntos)
+                    st.session_state.sw_numeros = st.toggle("🔢 Etiquetas línea·palma", value=st.session_state.sw_numeros)
+                    st.session_state.sw_satelite = st.toggle("🛰️ Vigor del satélite", value=st.session_state.sw_satelite)
+                    st.session_state.ver_track_mapa = st.toggle("〰️ Canales / Tracks GPS", value=st.session_state.ver_track_mapa)
+                    lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
+                    st.session_state.filtro_linea = st.selectbox("Filtrar línea:", ["Todas"] + [f"Línea {l}" for l in lineas_disp])
+
+                elif p_act == "Tablero":
+                    t1, t2 = st.tabs(["Novedades", "Líneas"])
+                    with t1:
+                        st.metric("Palmas en pie", f"{sanas_count:,}")
+                        st.metric("Fallas", f"{fallas_count:,}")
+                        st.metric("Casos activos", f"{casos_act_count:,}")
+                        st.progress(min(fallas_count / max(len(palmas_lote), 1), 1.0), text=f"Incidencia fallas: {round((fallas_count / max(len(palmas_lote), 1)) * 100, 1)}%")
+                    with t2:
+                        if palmas_lote:
+                            st.bar_chart(pd.DataFrame(palmas_lote).groupby("Linea").size(), color="#1de9b6")
+                        else:
+                            st.info("Sin palmas registradas.")
+
+                elif p_act == "Conteo":
+                    dist_s = st.number_input("Distancia siembra (m):", 6.0, 12.0, 9.0, 0.5)
+                    if geom_lote_act is not None and st.button("⚡ Generar Tresbolillo", type="primary", use_container_width=True):
+                        st.session_state.palmas_db.extend(generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_s))
+                        st.rerun()
+                    up_k_pts = st.file_uploader("Importar KML de puntos:", type=["kml"], key="k_pts_lat")
+                    if up_k_pts and st.button("📥 Extraer Palmas KML", use_container_width=True):
+                        txt_k = up_k_pts.getvalue().decode("utf-8", errors="ignore")
+                        st.session_state.palmas_db.extend(contar_palmas_desde_kml_puntos(txt_k, finca_sel, lote_sel, geom_lote_act))
+                        st.rerun()
+
+                elif p_act == "Sanidad":
+                    plaga_sel = st.selectbox("Novedad:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo", "Defoliador"])
+                    if st.button("+ Registrar en Lote", type="primary", use_container_width=True):
+                        st.session_state.casos_sanidad.append({
+                            "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                            "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga_sel,
+                        })
+                        st.success("Registrado")
+
+                elif p_act == "MapaPlagas":
+                    radio_interp = st.slider("Radio IDW (m):", 15, 120, 45, 5)
+                    if len(palmas_lote) >= 3:
+                        vals_l = [1.0 if (p.get("Caso") or p.get("Estado") == "Falla") else 0.0 for p in palmas_lote]
+                        geomapa_datos = {
+                            "lats": [p["Lat"] for p in palmas_lote],
+                            "lons": [p["Lon"] for p in palmas_lote],
+                            "vals": vals_l,
+                            "var": "Incidencia Plagas/Fallas",
+                            "radio": float(radio_interp),
+                        }
+                    else:
+                        st.info("Requiere al menos 3 palmas en el lote.")
+
+                elif p_act == "Satelite":
+                    st.session_state.sw_satelite = st.toggle("Activar Sentinel-2", value=True)
+                    st.session_state.indice_sat = st.selectbox(
+                        "Índice:",
+                        ["NDVI (Vigor)", "NDRE (Clorofila / N)", "NDWI (Estrés Hídrico)", "Ambientes de Manejo (3 Zonas)"],
+                    )
+                    st.session_state.anio_sat = st.selectbox("Imagen:", ["Última limpia", "2025", "2024"])
+
+                elif p_act == "Suelo":
+                    st.markdown("**Edafología (0–30 cm)**")
+                    st.write(f"• **pH:** {suelo_d['pH']}")
+                    st.write(f"• **CIC:** {suelo_d['CIC']} cmol(+)/kg")
+                    st.write(f"• **Mat. Orgánica:** {suelo_d['MO']}%")
+                    st.write(f"• **Arcilla:** {suelo_d['Arcilla']}% · **Arena:** {suelo_d['Arena']}% · **Limo:** {suelo_d['Limo']}%")
+
+                elif p_act == "Clima":
+                    st.markdown("**Pronóstico Lunes a Domingo**")
+                    for d_inf in clima_d["semana"]:
                         st.markdown(
-                            "<div class='dia-card'>"
-                            f"<div style='font-weight:800; color:#1de9b6; font-size:11px;'>{d_inf['Día']}</div>"
-                            f"<div style='font-size:12px; font-weight:700;'>{d_inf['Mín (°C)']}°/{d_inf['Máx (°C)']}°</div>"
-                            f"<div style='font-size:10.5px;'>🌧️ {d_inf['Lluvia (mm)']} mm</div>"
-                            f"<div style='font-size:10px; color:#ffab00;'>☀️ UV {d_inf['Rayos UV']}</div>"
-                            "</div>",
+                            f"<div style='background:#211238; padding:6px 8px; border-radius:8px; margin-bottom:4px; font-size:11.5px;'>"
+                            f"<b>{d_inf['Día']} ({d_inf['Fecha']})</b> · {d_inf['Mín (°C)']}°/{d_inf['Máx (°C)']}°<br>"
+                            f"🌧️ {d_inf['Lluvia (mm)']} mm · ☀️ UV {d_inf['Rayos UV']} · {d_inf['Aplicación Foliar']}"
+                            f"</div>",
                             unsafe_allow_html=True,
                         )
-        st.markdown("</div>", unsafe_allow_html=True)
 
-    # --- BARRA DE HERRAMIENTAS DEL MAPA (CAPAS, TRACK, NOTAS) ---
-    cm1, cm2, cm3, cm4 = st.columns([1.2, 1.2, 1.2, 1.4])
-    if cm1.button("🗂️ Capas", use_container_width=True):
-        st.session_state.ver_capas_panel = not st.session_state.ver_capas_panel
-    if cm2.button("〰️ Track GPS", use_container_width=True):
-        st.session_state.accion_activa = "Track"
-        st.rerun()
-    if cm3.button("📝 + Nota", use_container_width=True):
-        st.session_state.notas_db.append({
-            "Finca": finca_sel, "Lote": lote_sel,
-            "Lat": centro_lote[0], "Lon": centro_lote[1],
-            "Texto": f"Nota de campo ({datetime.now().strftime('%H:%M')})",
-        })
-        st.toast("📝 Nota añadida en el centro del lote")
-    if cm4.button("🌦️ Ver Clima Semanal", use_container_width=True):
-        st.session_state.accion_activa = "Clima"
-        st.rerun()
+                elif p_act == "Track":
+                    if st.button("▶️ Iniciar Track" if not st.session_state.track_activo else "⏹️ Guardar Track", type="primary", use_container_width=True):
+                        if not st.session_state.track_activo:
+                            st.session_state.track_activo = True
+                            st.session_state.track_puntos = [centro_lote]
+                        else:
+                            if len(st.session_state.track_puntos) >= 2:
+                                st.session_state.tracks_db.append({
+                                    "Fecha": datetime.now().strftime("%d/%m %H:%M"),
+                                    "Finca": finca_sel, "Lote": lote_sel,
+                                    "Puntos": st.session_state.track_puntos,
+                                })
+                            st.session_state.track_activo = False
+                        st.rerun()
+                    st.caption(f"Vértices grabados: {len(st.session_state.track_puntos)}")
 
-    # Cajón desplegable de Capas (como panel derecho de Captura 1)
-    if st.session_state.ver_capas_panel:
-        with st.container(border=True):
-            st.markdown("#### 🗂️ Capas del Mapa")
-            cp_a, cp_b, cp_c = st.columns(3)
-            sw_satelite = cp_a.toggle("🛰️ Vigor del satélite", value=sw_satelite)
-            sw_puntos = cp_b.toggle("🌴 Puntos de palmas", value=sw_puntos)
-            st.session_state.ver_track_mapa = cp_c.toggle("〰️ Canales / Tracks", value=st.session_state.ver_track_mapa)
+                elif p_act == "Exportar":
+                    if st.session_state.palmas_db:
+                        df_exp = pd.DataFrame(st.session_state.palmas_db)
+                        st.download_button("🌴 VitaIA (.csv)", exportar_formato_vitaia(df_exp).encode("utf-8"), f"VitaIA_{finca_sel}.csv", "text/csv", use_container_width=True)
+                        st.download_button("🌍 Google Earth (.kml)", exportar_a_kml(df_exp, finca_sel).encode("utf-8"), f"Censo_{finca_sel}.kml", "text/csv", use_container_width=True)
+                        st.download_button("🗺️ QGIS (.geojson)", exportar_a_geojson(df_exp).encode("utf-8"), f"Censo_{finca_sel}.geojson", "application/json", use_container_width=True)
 
-    # --- MAPA SATELITAL INTERACTIVO ---
+# ==============================================================================
+# MAPA CENTRAL (SIEMPRE EN PANTALLA COMPLETA SIN SCROLL)
+# ==============================================================================
+with col_mapa:
     mapa = folium.Map(location=centro_lote, zoom_start=17, max_zoom=21)
     host_g = "mt1." + "google.com"
     folium.TileLayer(
@@ -1155,11 +1156,15 @@ with col_der:
         attr="Google Satellite", max_zoom=21,
     ).add_to(mapa)
 
-    LocateControl(auto_start=False, flyTo=True, keepCurrentZoomLevel=True, strings={"title": "Mi ubicación"}).add_to(mapa)
+    LocateControl(
+        auto_start=False,
+        flyTo=True,
+        keepCurrentZoomLevel=False,
+        locateOptions={"enableHighAccuracy": True, "maxZoom": 19},
+        strings={"title": "Activar mi ubicación GPS"},
+    ).add_to(mapa)
     MeasureControl(position="topleft", primary_length_unit="meters", primary_area_unit="hectares").add_to(mapa)
-    Draw(export=False, position="topleft").add_to(mapa)
 
-    # Polígonos de lotes
     if tiene_kml and not gdf_lotes.empty:
         for _, row_l in gdf_lotes.iterrows():
             es_activo = row_l["Name"] == lote_sel
@@ -1174,57 +1179,44 @@ with col_der:
                 tooltip=f"{row_l['Name']} ({row_l['Ha']} ha)",
             ).add_to(mapa)
 
-    # Capa Sentinel-2
-    stats_sat, fecha_sat = None, None
-    if sw_satelite and geom_lote_act is not None:
-        with st.spinner("Cargando imagen satelital..."):
-            bounds_l = list(geom_lote_act.bounds)
-            geom_json = gpd.GeoSeries([geom_lote_act], crs="EPSG:4326").to_json()
-            img_sat, fecha_sat, stats_sat = obtener_capa_satelital_precision(bounds_l, geom_json, anio_sat, indice_sat)
-            if img_sat:
-                folium.raster_layers.ImageOverlay(
-                    image=img_sat,
-                    bounds=[[bounds_l[1], bounds_l[0]], [bounds_l[3], bounds_l[2]]],
-                    opacity=0.72,
-                ).add_to(mapa)
+    if st.session_state.sw_satelite and geom_lote_act is not None:
+        bounds_l = list(geom_lote_act.bounds)
+        geom_json = gpd.GeoSeries([geom_lote_act], crs="EPSG:4326").to_json()
+        img_sat, fecha_sat, stats_sat = obtener_capa_satelital_precision(
+            bounds_l, geom_json, st.session_state.anio_sat, st.session_state.indice_sat
+        )
+        if img_sat:
+            folium.raster_layers.ImageOverlay(
+                image=img_sat,
+                bounds=[[bounds_l[1], bounds_l[0]], [bounds_l[3], bounds_l[2]]],
+                opacity=0.72,
+            ).add_to(mapa)
 
-    # Capa IDW Mapa de Plagas
     if geomapa_datos:
         img_idw, b_idw, vmin_i, vmax_i = generar_raster_interpolado(
             geomapa_datos["lats"], geomapa_datos["lons"], geomapa_datos["vals"], radio_m=geomapa_datos["radio"]
         )
         folium.raster_layers.ImageOverlay(image=img_idw, bounds=b_idw, opacity=0.75).add_to(mapa)
 
-    # Tracks / Recorridos GPS en el mapa
     if st.session_state.ver_track_mapa:
         for tr in st.session_state.tracks_db:
             if tr["Finca"].upper() == finca_sel.upper() and len(tr["Puntos"]) >= 2:
-                folium.PolyLine(tr["Puntos"], color="#00e5ff", weight=4, tooltip=f"Track {tr['Fecha']}").add_to(mapa)
+                folium.PolyLine(tr["Puntos"], color="#00e5ff", weight=4).add_to(mapa)
         if len(st.session_state.track_puntos) >= 2:
             folium.PolyLine(st.session_state.track_puntos, color="#ffab00", weight=4, dash_array="6").add_to(mapa)
 
-    # Notas de campo
-    for nt in st.session_state.notas_db:
-        if nt["Finca"].upper() == finca_sel.upper():
-            folium.Marker(
-                location=[nt["Lat"], nt["Lon"]],
-                icon=folium.Icon(color="purple", icon="sticky-note", prefix="fa"),
-                tooltip=nt["Texto"],
-            ).add_to(mapa)
-
-    # Puntos de palmas
-    if sw_puntos and palmas_lote:
+    if st.session_state.sw_puntos and palmas_lote:
         colores_est = {"Sana": "#1de9b6", "Falla": "#ff5252", "Resiembra": "#ffab00", "Por confirmar": "#00e5ff"}
         for p in palmas_lote:
-            if filtro_linea != "Todas" and f"Línea {p['Linea']}" != filtro_linea:
+            if st.session_state.filtro_linea != "Todas" and f"Línea {p['Linea']}" != st.session_state.filtro_linea:
                 continue
             col_p = "#ff1744" if p.get("Caso") else colores_est.get(p["Estado"], "#1de9b6")
             folium.CircleMarker(
                 location=[p["Lat"], p["Lon"]], radius=4.5, color=col_p, fill=True,
                 fill_color=col_p, fill_opacity=0.92,
-                tooltip=f"L{p['Codigo']} · {p['Estado']} {('(' + p['Caso'] + ')') if p.get('Caso') else ''}",
+                tooltip=f"L{p['Codigo']} · {p['Estado']}",
             ).add_to(mapa)
-            if sw_numeros:
+            if st.session_state.sw_numeros:
                 folium.Marker(
                     location=[p["Lat"], p["Lon"]],
                     icon=folium.DivIcon(html=f"<div style='font-size:9px; color:#fff; font-weight:bold; text-shadow:1px 1px 2px #000;'>{p['Codigo']}</div>"),
@@ -1233,9 +1225,8 @@ with col_der:
     if st.session_state.punto_pendiente:
         folium.Marker(location=st.session_state.punto_pendiente, icon=folium.Icon(color="green", icon="plus", prefix="fa")).add_to(mapa)
 
-    out_mapa = st_folium(mapa, width=1150, height=530, key="mapa_operativo_lote")
+    out_mapa = st_folium(mapa, width=1200, height=620, key="mapa_operativo_lote")
 
-    # Registro táctil al tocar el mapa
     if out_mapa and out_mapa.get("last_clicked"):
         clic_actual = [round(out_mapa["last_clicked"]["lat"], 7), round(out_mapa["last_clicked"]["lng"], 7)]
         if clic_actual != st.session_state.ultimo_clic:
@@ -1243,75 +1234,4 @@ with col_der:
             st.session_state.punto_pendiente = clic_actual
             if st.session_state.track_activo:
                 st.session_state.track_puntos.append(clic_actual)
-            st.rerun()
-
-    if stats_sat:
-        st.markdown(
-            "<div class='legend-bar'>"
-            f"🛰️ <b>{indice_sat}</b> ({fecha_sat}) &nbsp;|&nbsp; Mín: <b>{stats_sat['min']}</b> · Media: <b>{stats_sat['media']}</b> · Máx: <b>{stats_sat['max']}</b>"
-            "<div class='legend-grad'></div></div>",
-            unsafe_allow_html=True,
-        )
-
-    # Panel inferior rápido para marcar palma
-    if st.session_state.punto_pendiente:
-        lat_n, lon_n = st.session_state.punto_pendiente
-        palmas_en_linea = [p for p in palmas_lote if p["Linea"] == st.session_state.linea_actual]
-        sig_num = len(palmas_en_linea) + 1
-
-        st.markdown("<div class='bottom-sheet'>", unsafe_allow_html=True)
-        st.markdown(f"**🌴 Marcar Palma en ({lat_n}, {lon_n})**")
-        cb1, cb2, cb3, cb4, cb5 = st.columns([0.6, 1.1, 0.6, 1.3, 1.4])
-        cb1.button("➖", on_click=restar_linea, use_container_width=True)
-        cb2.markdown(f"<div class='linea-pill'>Línea {st.session_state.linea_actual} · #{sig_num}</div>", unsafe_allow_html=True)
-        cb3.button("➕", on_click=sumar_linea, use_container_width=True)
-        est_sel = cb4.selectbox("Estado", ["Sana", "Falla", "Resiembra", "Por confirmar"], label_visibility="collapsed")
-        caso_sel = cb5.selectbox("Caso", ["", "PC", "Rata", "Flecha", "Anillo Rojo", "Defoliador"], label_visibility="collapsed")
-
-        cg1, cg2 = st.columns([2, 1])
-        if cg1.button("✅ Guardar Palma", type="primary", use_container_width=True):
-            guardar_palma(finca_sel, lote_sel, st.session_state.linea_actual, sig_num, est_sel, caso_sel, lat_n, lon_n)
-            st.rerun()
-        if cg2.button("✖️ Cancelar", use_container_width=True):
-            st.session_state.punto_pendiente = None
-            st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    # Pronóstico semanal si se activó el botón Clima
-    if st.session_state.accion_activa == "Clima" and clima_d["semana"]:
-        st.markdown("#### 📅 Pronóstico Semanal y Ventana de Aplicación (Lunes a Domingo)")
-        cols_sem = st.columns(len(clima_d["semana"]))
-        for idx_d, dia_info in enumerate(clima_d["semana"]):
-            with cols_sem[idx_d]:
-                st.markdown(
-                    "<div class='dia-card'>"
-                    f"<div style='font-weight:800; color:#1de9b6; font-size:12px;'>{dia_info['Día']}</div>"
-                    f"<div style='font-size:10px; color:#9e86c9;'>{dia_info['Fecha']}</div>"
-                    f"<div style='font-size:13px; font-weight:700; margin:4px 0;'>{dia_info['Mín (°C)']}° / {dia_info['Máx (°C)']}°</div>"
-                    f"<div style='font-size:11px;'>🌧️ {dia_info['Lluvia (mm)']} mm ({dia_info['Prob (%)']}%)</div>"
-                    f"<div style='font-size:10.5px; color:#ffab00;'>☀️ UV {dia_info['Rayos UV']}</div>"
-                    f"<div style='font-size:10px; margin-top:4px;'>{dia_info['Aplicación Foliar']}</div>"
-                    "</div>",
-                    unsafe_allow_html=True,
-                )
-
-    # Banner inferior de actualización (como Captura 2)
-    if st.session_state.banner_actualizacion:
-        bu1, bu2, bu3 = st.columns([3.2, 0.9, 0.9])
-        bu1.markdown(
-            f"<div class='update-banner'><span>🔄 <b>Nueva versión</b> · {VERSION_APP}</span>"
-            f"<span style='color:#9e86c9;'>Última sync: {st.session_state.ultima_sync}</span></div>",
-            unsafe_allow_html=True,
-        )
-        if bu2.button("Más tarde", use_container_width=True):
-            st.session_state.banner_actualizacion = False
-            st.rerun()
-        if bu3.button("Actualizar", type="primary", use_container_width=True):
-            datos_ref = cargar_desde_nube()
-            if datos_ref:
-                st.session_state.palmas_db = datos_ref.get("palmas_db", st.session_state.palmas_db)
-                st.session_state.casos_sanidad = datos_ref.get("casos_sanidad", st.session_state.casos_sanidad)
-                st.session_state.tracks_db = datos_ref.get("tracks_db", st.session_state.tracks_db)
-                st.session_state.ultima_sync = datos_ref.get("ultima_actualizacion", "")
-            st.toast("✅ App y datos actualizados")
             st.rerun()
