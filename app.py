@@ -266,7 +266,6 @@ def leer_kml_completo(kml_texto, solo_poligonos=True):
         .str.strip()
     )
 
-  # Conservar únicamente columnas limpias para evitar objetos Timestamp no serializables
   gdf_limpio = gpd.GeoDataFrame(
       {"Name": gdf["Name"].values},
       geometry=gdf.geometry.values,
@@ -1030,4 +1029,37 @@ with col_izq:
       dist_m = st.number_input("Distancia entre palmas (m):", min_value=6.0, max_value=12.0, value=9.0, step=0.5)
       if st.button("🌴 Generar Conteo Tresbolillo en Lote", use_container_width=True):
         st.session_state.palmas_db = [
-            p for p in st.session_state
+            p for p in st.session_state.palmas_db
+            if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
+        ]
+        generadas = generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_m)
+        st.session_state.palmas_db.extend(generadas)
+        st.success(f"✅ ¡{len(generadas):,} palmas generadas en {lote_sel}!")
+        st.rerun()
+    else:
+      st.caption("Carga primero el polígono KML de este lote.")
+
+  elif filtro_mod == "Sanidad":
+    plaga = st.selectbox("Reportar novedad sanitaria:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo"])
+    if st.button("+ Registrar Caso en Lote", use_container_width=True):
+      st.session_state.casos_sanidad.append({
+          "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
+          "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga,
+      })
+      st.success(f"Registrado: {plaga}")
+
+  elif filtro_mod == "NDVI":
+    sw_ndvi = st.toggle("Activar Verdor Sentinel-2 (NDVI)", value=True)
+    anio_ndvi = st.selectbox("Periodo Satélite:", ["2025", "2024", "Última limpia"])
+
+with col_der:
+  st.markdown(
+      f"""<div class='top-nav'>
+      <div class='nav-crumb'>🌴 Fincas &nbsp;›&nbsp; {finca_sel} &nbsp;›&nbsp; <span>{lote_sel}</span></div>
+      <div style='font-size:12px; color:#e0d4fc;'>🌡️ <b>{t_act}°C</b> ({t_min}°–{t_max}°) &nbsp;|&nbsp; 💧 {lluvia_15} mm</div>
+      </div>""",
+      unsafe_allow_html=True,
+  )
+
+  # --- MODO GRÁFICA ESTADÍSTICA DE GEOMAPA ---
+  if geomapa_activo and geomapa_datos
