@@ -7,7 +7,7 @@ import os
 import tempfile
 import xml.etree.ElementTree as ET
 import folium
-from folium.plugins import Draw, LocateControl, MeasureControl
+from folium.plugins import LocateControl, MeasureControl
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
@@ -26,16 +26,25 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="AgroPalma Campo · Agricultura de Precisión",
+    page_title="AgroPalma Campo · Conteo IA de Precisión",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-# --- ESTILO VISUAL OSCURO PREMIUM ---
+# --- ESTILO VISUAL OSCURO PREMIUM Y BLOQUEO TÁCTIL MÓVIL ---
 st.markdown(
     """
     <style>
-    .stApp { background-color: #130921; color: #ffffff; font-family: 'Inter', sans-serif; }
+    html, body, .stApp {
+        background-color: #130921;
+        color: #ffffff;
+        font-family: 'Inter', sans-serif;
+        overscroll-behavior-y: contain !important;
+        touch-action: manipulation !important;
+    }
+    iframe[title="streamlit_folium.st_folium"] {
+        touch-action: none !important;
+    }
     header[data-testid="stHeader"] { background: transparent; height: 0px; }
     .block-container { padding-top: 0.5rem; padding-bottom: 0.6rem; max-width: 99%; }
     .top-nav {
@@ -147,7 +156,6 @@ def guardar_en_nube():
         "palmas_db": st.session_state.palmas_db,
         "casos_sanidad": st.session_state.casos_sanidad,
         "tracks_db": st.session_state.tracks_db,
-        "notas_db": st.session_state.notas_db,
         "linea_actual": st.session_state.linea_actual,
     }
     contenido_str = json.dumps(payload_datos, ensure_ascii=False)
@@ -243,13 +251,13 @@ def leer_kml_completo(kml_texto, solo_poligonos=True):
     gdf_limpio["lon"] = gdf_limpio.geometry.centroid.x
     return gdf_limpio
 
-# --- SUELO Y SATÉLITE SENTINEL-2 ---
+# --- SUELO, SATÉLITE SENTINEL-2 Y CLIMA ---
 @st.cache_data(show_spinner=False)
 def obtener_suelo_completo(lat, lon):
     host_sg = "rest." + "isric.org"
     url = (
         f"https://{host_sg}/soilgrids/v2.0/properties/query"
-        f"?lon={lon}&lat={lat}&property=phh2o&property=cec&property=soc&property=clay&property=sand&property=silt&property=bdod"
+        f"?lon={lon}&lat={lat}&property=phh2o&property=cec&property=soc&property=clay&property=sand&property=silt"
         "&depth=0-30cm&value=mean"
     )
     try:
@@ -327,7 +335,6 @@ def obtener_capa_satelital_precision(bounds_wgs84, geom_wgs84_json, anio, indice
     plt.close(fig)
     return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", mejor.datetime.strftime("%d/%m/%Y"), stats
 
-# --- AGROMETEOROLOGÍA ---
 @st.cache_data(ttl=1800, show_spinner=False)
 def obtener_clima_y_pronostico_semanal(lat, lon):
     host_clima = "api." + "open-meteo.com"
@@ -378,41 +385,6 @@ def obtener_clima_y_pronostico_semanal(lat, lon):
             "t_act": 31, "t_min": 24, "t_max": 31, "uv_act": 7.3,
             "lluvia_15": 28.5, "et0_15": 62.4, "balance_15": -33.9, "semana": [],
         }
-
-# --- INTERPOLADOR IDW ---
-@st.cache_data(show_spinner=False)
-def generar_raster_interpolado(lats, lons, vals, radio_m=45.0, potencia=2.0):
-    lats, lons, vals = np.array(lats, dtype=float), np.array(lons, dtype=float), np.array(vals, dtype=float)
-    lat_m = np.mean(lats)
-    m_per_deg_lat = 111320.0
-    m_per_deg_lon = 111320.0 * math.cos(math.radians(lat_m))
-    pad_lat, pad_lon = (radio_m * 1.15) / m_per_deg_lat, (radio_m * 1.15) / m_per_deg_lon
-    min_lat, max_lat = float(np.min(lats) - pad_lat), float(np.max(lats) + pad_lat)
-    min_lon, max_lon = float(np.min(lons) - pad_lon), float(np.max(lons) + pad_lon)
-
-    grid_lon = np.linspace(min_lon, max_lon, 180)
-    grid_lat = np.linspace(max_lat, min_lat, 180)
-    gx, gy = np.meshgrid(grid_lon, grid_lat)
-    dx = (gx[:, :, None] - lons[None, None, :]) * m_per_deg_lon
-    dy = (gy[:, :, None] - lats[None, None, :]) * m_per_deg_lat
-    dist = np.sqrt(dx**2 + dy**2)
-    mascara_fuera = np.min(dist, axis=2) > radio_m
-
-    pesos = np.where(dist <= radio_m * 2.5, 1.0 / (np.maximum(dist, 0.5) ** potencia), 0.0)
-    suma_pesos = np.sum(pesos, axis=2)
-    interp = np.where(suma_pesos > 0, np.sum(pesos * vals[None, None, :], axis=2) / np.maximum(suma_pesos, 1e-12), np.nan)
-    interp = np.where(mascara_fuera, np.nan, interp)
-
-    vmin, vmax = float(np.nanmin(vals)), float(np.nanmax(vals))
-    if math.isclose(vmin, vmax):
-        vmax = vmin + 1.0
-    fig, ax = plt.subplots(figsize=(6, 6), dpi=160)
-    ax.axis("off")
-    ax.imshow(interp, cmap="Spectral_r", vmin=vmin, vmax=vmax, aspect="auto")
-    buf = BytesIO()
-    plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
-    plt.close(fig)
-    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", [[min_lat, min_lon], [max_lat, max_lon]], vmin, vmax
 # --- IA DE COGOLLOS (DoG), MALLA TRIANGULAR EQUILÁTERA Y EXPORTACIÓN KML ---
 def _deg2num(lat_deg, lon_deg, zoom):
     lat_rad = math.radians(lat_deg)
@@ -484,7 +456,7 @@ def detectar_cogollos_ia_satelite(
     finca_destino,
     lote_destino,
     dist_min_m=7.0,
-    sensibilidad=0.55,
+    sensibilidad=0.58,
     dist_malla_m=9.0,
     ancla_latlon=None,
     angulo_deg=0.0,
@@ -519,6 +491,7 @@ def detectar_cogollos_ia_satelite(
     arr = np.asarray(lienzo, dtype=np.float32) / 255.0
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
 
+    # Índice de copa (ExG + Luminancia) + Filtro DoG centrado en el cogollo
     exg = 2.0 * g - r - b
     lum = 0.299 * r + 0.587 * g + 0.114 * b
     copa_score = 0.65 * exg + 0.35 * lum
@@ -684,7 +657,6 @@ if "nube_cargada" not in st.session_state:
         st.session_state.palmas_db = datos_nube.get("palmas_db", [])
         st.session_state.casos_sanidad = datos_nube.get("casos_sanidad", [])
         st.session_state.tracks_db = datos_nube.get("tracks_db", [])
-        st.session_state.notas_db = datos_nube.get("notas_db", [])
         st.session_state.linea_actual = datos_nube.get("linea_actual", 1)
         st.session_state.ultima_sync = datos_nube.get("ultima_actualizacion", "")
     else:
@@ -692,7 +664,6 @@ if "nube_cargada" not in st.session_state:
         st.session_state.palmas_db = []
         st.session_state.casos_sanidad = []
         st.session_state.tracks_db = []
-        st.session_state.notas_db = []
         st.session_state.linea_actual = 1
         st.session_state.ultima_sync = "Sin sincronizar"
     st.session_state.nube_cargada = True
@@ -733,13 +704,12 @@ def guardar_palma(finca, lote, linea, num, estado, caso, lat, lon):
         "Origen": "Agregada", "Lat": round(lat, 7), "Lon": round(lon, 7),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     })
-    st.session_state.foco_mapa = [lat, lon]
     st.session_state.punto_pendiente = None
 
 PALETA_FINCAS = ["#1de9b6", "#ffab00", "#00e5ff", "#d500f9", "#76ff03"]
 
 # ==============================================================================
-# VISTA 1: FINCAS DE ANDRUX
+# VISTA 1: FINCAS DE ANDRUX (SELECCIÓN CON CLIC DEL MOUSE O SELECTOR)
 # ==============================================================================
 if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and not st.session_state.palmas_db):
     col_izq, col_der = st.columns([1.05, 2.95])
@@ -761,7 +731,7 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
         if resumen_fincas:
             df_f = pd.DataFrame(resumen_fincas)
             st.markdown("### Fincas de Andrux")
-            st.caption(f"{len(df_f)} fincas · {df_f['Lotes'].sum()} lotes · {df_f['Hectáreas'].sum():.1f} ha")
+            st.caption(f"{len(df_f)} fincas · {df_f['Lotes'].sum()} lotes · {df_f['Hectáreas'].sum():.1f} ha · Toca un lote en el mapa")
 
             if st.session_state.lote_previo and "_" in st.session_state.lote_previo:
                 f_prev, l_prev = st.session_state.lote_previo.split("_", 1)
@@ -819,12 +789,32 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
                 folium.GeoJson(
                     gdf_item[["Finca", "Name", "Ha", "geometry"]],
                     style_function=lambda x, c=col_poly: {"fillColor": c, "color": c, "weight": 2.2, "fillOpacity": 0.22},
+                    highlight_function=lambda x: {"fillColor": "#00e5ff", "color": "#ffffff", "weight": 3.5, "fillOpacity": 0.32},
+                    tooltip=folium.GeoJsonTooltip(fields=["Finca", "Name", "Ha"], aliases=["Finca:", "Lote:", "Ha:"]),
                 ).add_to(mapa_g)
-            st_folium(mapa_g, width=1150, height=680, key="mapa_fincas_vista")
+
+            out_mapa_g = st_folium(
+                mapa_g,
+                width=1150,
+                height=680,
+                returned_objects=["last_clicked"],
+                key="mapa_fincas_vista",
+            )
+            if out_mapa_g and out_mapa_g.get("last_clicked"):
+                pt_clic = Point(out_mapa_g["last_clicked"]["lng"], out_mapa_g["last_clicked"]["lat"])
+                for gdf_item in todos_gdfs:
+                    coincide = gdf_item[gdf_item.geometry.contains(pt_clic)]
+                    if not coincide.empty:
+                        fila_clic = coincide.iloc[0]
+                        st.session_state.finca_activa = fila_clic["Finca"]
+                        st.session_state.lote_activo = fila_clic["Name"]
+                        st.session_state.lote_previo = f"{fila_clic['Finca']}_{fila_clic['Name']}"
+                        st.session_state.vista_app = "Lote"
+                        st.rerun()
     st.stop()
 
 # ==============================================================================
-# VISTA 2: OPERACIÓN DE LOTE (MISMO MAPA DE FINCAS + MALLA TRIANGULAR EQUILÁTERA)
+# VISTA 2: OPERACIÓN DE LOTE (CONTADOR IA PURO + MALLA TRIANGULAR + CLIC LOTE)
 # ==============================================================================
 fincas_disp = list(st.session_state.fincas_db.keys()) or sorted(list(set(p["Finca"] for p in st.session_state.palmas_db)))
 idx_finca_def = fincas_disp.index(st.session_state.get("finca_activa")) if st.session_state.get("finca_activa") in fincas_disp else 0
@@ -947,18 +937,15 @@ with col_izq:
     if g2.button("🐞\nSanidad", use_container_width=True):
         st.session_state.panel_derecho = "Sanidad" if st.session_state.panel_derecho != "Sanidad" else None
         st.rerun()
-    if g3.button("🗺️\nPlagas IDW", use_container_width=True):
-        st.session_state.panel_derecho = "MapaPlagas" if st.session_state.panel_derecho != "MapaPlagas" else None
-        st.rerun()
-
-    g4, g5, g6 = st.columns(3)
-    if g4.button("🛰️\nSatélite", use_container_width=True):
+    if g3.button("🛰️\nSatélite", use_container_width=True):
         st.session_state.panel_derecho = "Satelite" if st.session_state.panel_derecho != "Satelite" else None
         st.rerun()
-    if g5.button("🌱\nSuelo", use_container_width=True):
+
+    g4, g5 = st.columns(2)
+    if g4.button("🌱\nSuelo", use_container_width=True):
         st.session_state.panel_derecho = "Suelo" if st.session_state.panel_derecho != "Suelo" else None
         st.rerun()
-    if g6.button("🌦️\nClima", use_container_width=True):
+    if g5.button("🌦️\nClima", use_container_width=True):
         st.session_state.panel_derecho = "Clima" if st.session_state.panel_derecho != "Clima" else None
         st.rerun()
 
@@ -971,7 +958,6 @@ with col_izq:
         st.rerun()
 
 # --- LATERAL DERECHO DESPLEGABLE ---
-geomapa_datos = None
 if col_der_panel is not None:
     with col_der_panel:
         with st.container(border=True):
@@ -1034,7 +1020,7 @@ if col_der_panel is not None:
                     c_m1, c_m2 = st.columns(2)
                     dist_malla = c_m1.number_input("Marco (m):", 6.0, 12.0, 9.0, 0.1)
                     ang_malla = c_m2.number_input("Ángulo (°):", -90, 90, 0, 1)
-                    sens_ia = st.slider("Sensibilidad IA (Cogollos):", 0.15, 0.85, 0.55, 0.05)
+                    sens_ia = st.slider("Sensibilidad IA (Cogollos):", 0.15, 0.85, 0.58, 0.05)
                     usar_malla_ia = st.checkbox("Forzar malla teórica (requiere cogollo ancla y ángulo)", value=False)
 
                     if geom_lote_act is not None and st.button("🤖 Contar Cogollos y Malla", type="primary", use_container_width=True):
@@ -1077,18 +1063,6 @@ if col_der_panel is not None:
                             "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga_sel,
                         })
                         st.success("Registrado")
-
-                elif p_act == "MapaPlagas":
-                    radio_interp = st.slider("Radio IDW (m):", 15, 120, 45, 5)
-                    if len(palmas_lote) >= 3:
-                        vals_l = [1.0 if (p.get("Caso") or p.get("Estado") == "Falla") else 0.0 for p in palmas_lote]
-                        geomapa_datos = {
-                            "lats": [p["Lat"] for p in palmas_lote],
-                            "lons": [p["Lon"] for p in palmas_lote],
-                            "vals": vals_l,
-                            "var": "Incidencia Plagas/Fallas",
-                            "radio": float(radio_interp),
-                        }
 
                 elif p_act == "Satelite":
                     st.session_state.sw_satelite = st.toggle("Activar Sentinel-2", value=True)
@@ -1151,7 +1125,13 @@ with col_mapa:
                     "weight": 3 if act else 1.5,
                     "fillOpacity": 0.10 if act else 0.04,
                 },
-                tooltip=f"{row_l['Name']} ({row_l['Ha']} ha)",
+                highlight_function=lambda x: {
+                    "fillColor": "#00e5ff",
+                    "color": "#ffffff",
+                    "weight": 3.5,
+                    "fillOpacity": 0.28,
+                },
+                tooltip=f"Clic para seleccionar: {row_l['Name']} ({row_l['Ha']} ha)",
             ).add_to(mapa)
 
     if st.session_state.sw_satelite and geom_lote_act is not None:
@@ -1166,12 +1146,6 @@ with col_mapa:
                 bounds=[[bounds_l[1], bounds_l[0]], [bounds_l[3], bounds_l[2]]],
                 opacity=0.72,
             ).add_to(mapa)
-
-    if geomapa_datos:
-        img_idw, b_idw, vmin_i, vmax_i = generar_raster_interpolado(
-            geomapa_datos["lats"], geomapa_datos["lons"], geomapa_datos["vals"], radio_m=geomapa_datos["radio"]
-        )
-        folium.raster_layers.ImageOverlay(image=img_idw, bounds=b_idw, opacity=0.75).add_to(mapa)
 
     if st.session_state.ver_track_mapa:
         for tr in st.session_state.tracks_db:
@@ -1244,13 +1218,33 @@ with col_mapa:
     if st.session_state.punto_pendiente:
         folium.Marker(location=st.session_state.punto_pendiente, icon=folium.Icon(color="green", icon="plus", prefix="fa")).add_to(mapa)
 
-    out_mapa = st_folium(mapa, width=1150, height=680, key="mapa_operativo_lote")
+    out_mapa = st_folium(
+        mapa,
+        width=1150,
+        height=680,
+        returned_objects=["last_clicked"],
+        key="mapa_operativo_lote",
+    )
 
     if out_mapa and out_mapa.get("last_clicked"):
         clic_actual = [round(out_mapa["last_clicked"]["lat"], 7), round(out_mapa["last_clicked"]["lng"], 7)]
         if clic_actual != st.session_state.ultimo_clic:
             st.session_state.ultimo_clic = clic_actual
-            st.session_state.punto_pendiente = clic_actual
-            if st.session_state.track_activo:
-                st.session_state.track_puntos.append(clic_actual)
+            pt_clic_lote = Point(clic_actual[1], clic_actual[0])
+
+            cambio_lote = False
+            if tiene_kml and not gdf_lotes.empty and (geom_lote_act is None or not geom_lote_act.contains(pt_clic_lote)):
+                otro_lote = gdf_lotes[gdf_lotes.geometry.contains(pt_clic_lote)]
+                if not otro_lote.empty:
+                    nuevo_nombre_lote = otro_lote.iloc[0]["Name"]
+                    if nuevo_nombre_lote != lote_sel:
+                        st.session_state.lote_activo = nuevo_nombre_lote
+                        st.session_state.lote_previo = f"{finca_sel}_{nuevo_nombre_lote}"
+                        st.session_state.punto_pendiente = None
+                        cambio_lote = True
+
+            if not cambio_lote:
+                st.session_state.punto_pendiente = clic_actual
+                if st.session_state.track_activo:
+                    st.session_state.track_puntos.append(clic_actual)
             st.rerun()
