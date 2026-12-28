@@ -9,3 +9,7 @@ numpy
 pandas
 pillow
 requests
+matplotlib
+pystac-client
+planetary-computer
+rasterio
