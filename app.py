@@ -1149,7 +1149,7 @@ if col_der_panel is not None:
                     st.rerun()
 
             # Paneles laterales según botón elegido
-                elif st.session_state.panel_derecho:
+       elif st.session_state.panel_derecho:
                 p_act = st.session_state.panel_derecho
                 ch1, ch2 = st.columns([3.2, 1])
                 ch1.markdown(f"**{p_act}**")
