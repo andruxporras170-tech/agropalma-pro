@@ -513,61 +513,108 @@ def generar_raster_interpolado(lats, lons, vals, radio_m=45.0, potencia=2.0):
     )
 
 # --- CONTEO Y EXPORTACIÓN GIS ---
-def contar_palmas_desde_kml_puntos(kml_texto, finca_destino, lote_destino, geom_lote=None):
-    gdf_pts = leer_kml_completo(kml_texto, solo_poligonos=False)
-    if gdf_pts.empty:
+from PIL import Image
+from skimage.feature import peak_local_max
+from skimage.filters import gaussian
+
+def _deg2num(lat_deg, lon_deg, zoom):
+    lat_rad = math.radians(lat_deg)
+    n = 2.0 ** zoom
+    xtile = int((lon_deg + 180.0) / 360.0 * n)
+    ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    return xtile, ytile
+
+def _num2deg(xtile, ytile, zoom):
+    n = 2.0 ** zoom
+    lon_deg = xtile / n * 360.0 - 180.0
+    lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
+    lat_deg = math.degrees(lat_rad)
+    return lat_deg, lon_deg
+
+def detectar_cogollos_ia_satelite(geom_poligono, finca_destino, lote_destino, dist_min_m=6.5, sensibilidad=0.35, zoom=19):
+    minx, miny, maxx, maxy = geom_poligono.bounds
+    x_min, y_max = _deg2num(miny, minx, zoom)
+    x_max, y_min = _deg2num(maxy, maxx, zoom)
+
+    # Limitar mosaico para evitar sobrecarga de memoria en lotes muy grandes
+    if (x_max - x_min + 1) * (y_max - y_min + 1) > 64:
+        zoom = 18
+        x_min, y_max = _deg2num(miny, minx, zoom)
+        x_max, y_min = _deg2num(maxy, maxx, zoom)
+
+    cols = x_max - x_min + 1
+    rows = y_max - y_min + 1
+    lienzo = Image.new("RGB", (cols * 256, rows * 256))
+    host_g = "mt1." + "google.com"
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    for ix, tx in enumerate(range(x_min, x_max + 1)):
+        for iy, ty in enumerate(range(y_min, y_max + 1)):
+            url_t = f"https://{host_g}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}"
+            try:
+                resp = requests.get(url_t, headers=headers, timeout=6)
+                if resp.status_code == 200:
+                    tile_img = Image.open(BytesIO(resp.content)).convert("RGB")
+                    lienzo.paste(tile_img, (ix * 256, iy * 256))
+            except Exception:
+                pass
+
+    arr = np.asarray(lienzo, dtype=np.float32) / 255.0
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+
+    # Índice Excess Green (ExG) + Luminancia del cogollo central
+    exg = 2.0 * g - r - b
+    vigor = gaussian(exg, sigma=1.8)
+
+    lat_norte, lon_oeste = _num2deg(x_min, y_min, zoom)
+    lat_sur, lon_este = _num2deg(x_max + 1, y_max + 1, zoom)
+
+    # Resolución en metros por píxel
+    lat_media = (lat_norte + lat_sur) / 2.0
+    m_por_px = (156543.03392 * math.cos(math.radians(lat_media))) / (2 ** zoom)
+    min_dist_px = max(3, int(round(dist_min_m / m_por_px)))
+
+    v_min, v_max = float(np.percentile(vigor, 5)), float(np.percentile(vigor, 99))
+    umbral = v_min + sensibilidad * (v_max - v_min)
+
+    picos = peak_local_max(vigor, min_distance=min_dist_px, threshold_abs=umbral)
+    alto_px, ancho_px = vigor.shape
+
+    pts_detectados = []
+    for py, px in picos:
+        lon = lon_oeste + (px / ancho_px) * (lon_este - lon_oeste)
+        lat = lat_norte - (py / alto_px) * (lat_norte - lat_sur)
+        pt = Point(lon, lat)
+        if geom_poligono.contains(pt):
+            pts_detectados.append((lon, lat))
+
+    if not pts_detectados:
         return []
-    gdf_pts = gdf_pts[gdf_pts.geometry.geom_type == "Point"].copy()
-    if geom_lote is not None:
-        gdf_pts = gdf_pts[gdf_pts.geometry.within(geom_lote)].copy()
-    if gdf_pts.empty:
-        return []
-    gdf_pts["x"] = gdf_pts.geometry.x
-    gdf_pts["y"] = gdf_pts.geometry.y
-    gdf_pts = gdf_pts.sort_values(by=["x", "y"]).reset_index(drop=True)
-    nuevas, linea_idx, palma_idx, x_ref = [], 1, 1, gdf_pts.loc[0, "x"]
-    for _, r in gdf_pts.iterrows():
-        if abs(r["x"] - x_ref) > 0.000045:
+
+    # Ordenar por líneas de siembra (oeste a este) y numerar
+    pts_detectados.sort(key=lambda c: (round(c[0], 4), c[1]))
+    nuevas, linea_idx, palma_idx, x_ref = [], 1, 1, pts_detectados[0][0]
+    for lon, lat in pts_detectados:
+        if abs(lon - x_ref) > 0.000045:
             linea_idx += 1
             palma_idx = 1
-            x_ref = r["x"]
+            x_ref = lon
         nuevas.append({
-            "Codigo": f"{linea_idx}·{palma_idx}", "Finca": finca_destino, "Lote": lote_destino,
-            "Linea": linea_idx, "Numero": str(palma_idx), "Estado": "Sana", "Caso": "",
-            "Origen": "KML Puntos", "Lat": round(float(r["y"]), 7), "Lon": round(float(r["x"]), 7),
+            "Codigo": f"{linea_idx}·{palma_idx}",
+            "Finca": finca_destino,
+            "Lote": lote_destino,
+            "Linea": linea_idx,
+            "Numero": str(palma_idx),
+            "Estado": "Sana",
+            "Caso": "",
+            "Origen": "IA Cogollos",
+            "Lat": round(float(lat), 7),
+            "Lon": round(float(lon), 7),
             "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
         })
         palma_idx += 1
     return nuevas
 
-def generar_conteo_tresbolillo_kml(geom_poligono, finca_destino, lote_destino, distancia_m=9.0):
-    gdf_poly = gpd.GeoDataFrame([{"geometry": geom_poligono}], crs="EPSG:4326").to_crs(epsg=32618)
-    poly_utm = gdf_poly.geometry.iloc[0]
-    minx, miny, maxx, maxy = poly_utm.bounds
-    dx, dy = distancia_m * math.sqrt(3) / 2.0, distancia_m
-    puntos_validos, linea_num = [], 1
-    x = minx + dx / 2.0
-    while x <= maxx:
-        offset_y = (dy / 2.0) if (linea_num % 2 == 0) else 0.0
-        y = miny + offset_y
-        palmas_en_linea = []
-        while y <= maxy:
-            pt = Point(x, y)
-            if poly_utm.contains(pt):
-                palmas_en_linea.append(pt)
-            y += dy
-        if palmas_en_linea:
-            gdf_linea = gpd.GeoDataFrame(geometry=palmas_en_linea, crs="EPSG:32618").to_crs(epsg=4326)
-            for idx_p, pt_wgs in enumerate(gdf_linea.geometry, start=1):
-                puntos_validos.append({
-                    "Codigo": f"{linea_num}·{idx_p}", "Finca": finca_destino, "Lote": lote_destino,
-                    "Linea": linea_num, "Numero": str(idx_p), "Estado": "Sana", "Caso": "",
-                    "Origen": "KML Tresbolillo", "Lat": round(float(pt_wgs.y), 7), "Lon": round(float(pt_wgs.x), 7),
-                    "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                })
-            linea_num += 1
-        x += dx
-    return puntos_validos
 
 def importar_csv_vitaia(df_csv, incluir_quitadas=False):
     nuevas_palmas, nuevos_casos = [], []
