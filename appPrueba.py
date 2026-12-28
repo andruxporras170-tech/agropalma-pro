@@ -43,20 +43,10 @@ st.markdown(
     header[data-testid="stHeader"] { background: transparent; height: 0px; }
     .block-container { padding-top: 0.45rem; padding-bottom: 0.45rem; max-width: 99.2%; }
 
-    .top-bar {
-        background: linear-gradient(90deg, #1b0e2e 0%, #24133d 100%);
-        border: 1px solid #321d54; border-radius: 14px;
-        padding: 8px 16px; margin-bottom: 10px;
-        display: flex; align-items: center; justify-content: space-between;
-    }
-    .crumb-text { font-size: 14px; font-weight: 700; color: #cbb6f5; }
-    .crumb-pill {
-        background: #2d194d; border: 1px solid #4a2b7a; color: #1de9b6;
-        padding: 3px 10px; border-radius: 20px; font-size: 13px; margin-left: 6px;
-    }
     .etapa-badge {
         background: #102a22; border: 1px solid #1de9b6; color: #1de9b6;
-        padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 800;
+        padding: 6px 12px; border-radius: 12px; font-size: 12px; font-weight: 800;
+        text-align: center;
     }
     .side-card {
         background: #1b0e2e; border: 1px solid #2e1a4d;
@@ -96,11 +86,17 @@ if "init_v10" not in st.session_state:
     st.session_state.notas = nube.get("notas", []) if nube else []
     st.session_state.ultima_sync = nube.get("actualizado", "Local") if nube else "Local"
 
+    # Asegurar que cada lote tenga asignada una finca
+    for k_lote, v_lote in st.session_state.lotes_kml.items():
+        if "finca" not in v_lote:
+            v_lote["finca"] = "TRINIDAD LOTES"
+
     defaults = {
         "panel_activo": "Conteo",
         "modo_gps_vivo": False,
         "grabando_track": False,
-        "finca_actual": "TRINIDAD LOTES",
+        "finca_seleccionada": "TRINIDAD LOTES",
+        "lote_seleccionado": None,
         "anclas_4": [],
         "dist_calibrada": 8.85,
         "ang_calibrado": 11.5,
@@ -121,22 +117,43 @@ if "init_v10" not in st.session_state:
             st.session_state[k] = v
     st.session_state.init_v10 = True
 
-lotes_disp = list(st.session_state.lotes_kml.keys()) or sorted(list(set(p["lote"] for p in st.session_state.palmas)))
-lote_act = lotes_disp[0] if lotes_disp else "Sin Lote"
+# --- GESTIÓN DE FINCAS Y LOTES EN LA BARRA SUPERIOR ---
+fincas_existentes = sorted(list(set(
+    [v.get("finca", "TRINIDAD LOTES") for v in st.session_state.lotes_kml.values()] + ["TRINIDAD LOTES"]
+)))
 
-# --- BARRA SUPERIOR ---
-c_top1, c_top2 = st.columns([3.2, 1.0])
+c_top1, c_top2, c_top3, c_top4 = st.columns([1.25, 1.45, 0.75, 0.80])
+
 with c_top1:
-    if lotes_disp:
-        lote_act = st.selectbox("Seleccionar Lote", lotes_disp, label_visibility="collapsed")
-    else:
-        st.markdown(
-            f"<div class='top-bar'><div class='crumb-text'>🌴 Fincas › <b>{st.session_state.finca_actual}</b> › <span class='crumb-pill'>Carga un KML en Conteo</span></div></div>",
-            unsafe_allow_html=True,
-        )
-with c_top2:
-    st.markdown(f"<div class='etapa-badge' style='text-align:center; margin-top:4px;'>☁️ {st.session_state.ultima_sync}</div>", unsafe_allow_html=True)
+    idx_f = fincas_existentes.index(st.session_state.finca_seleccionada) if st.session_state.finca_seleccionada in fincas_existentes else 0
+    finca_act = st.selectbox("🌴 Finca", fincas_existentes, index=idx_f, label_visibility="collapsed")
+    st.session_state.finca_seleccionada = finca_act
 
+lotes_de_finca = [
+    k for k, v in st.session_state.lotes_kml.items()
+    if v.get("finca", "TRINIDAD LOTES") == finca_act
+]
+if not lotes_de_finca:
+    lotes_de_finca = list(st.session_state.lotes_kml.keys()) or sorted(list(set(p["lote"] for p in st.session_state.palmas)))
+
+with c_top2:
+    if lotes_de_finca:
+        idx_l = lotes_de_finca.index(st.session_state.lote_seleccionado) if st.session_state.lote_seleccionado in lotes_de_finca else 0
+        lote_act = st.selectbox("📍 Lote", lotes_de_finca, index=idx_l, label_visibility="collapsed")
+        st.session_state.lote_seleccionado = lote_act
+    else:
+        lote_act = "Sin Lote"
+        st.selectbox("📍 Lote", ["Sin lotes cargados"], disabled=True, label_visibility="collapsed")
+
+with c_top3:
+    if st.button("➕ Finca / Lote", use_container_width=True, type="secondary"):
+        st.session_state.panel_activo = "Fincas"
+        st.rerun()
+
+with c_top4:
+    st.markdown(f"<div class='etapa-badge'>☁️ {st.session_state.ultima_sync}</div>", unsafe_allow_html=True)
+
+# --- MÉTRICAS DEL LOTE ACTIVO ---
 palmas_lote = [p for p in st.session_state.palmas if p["lote"] == lote_act]
 sanas_act = len([p for p in palmas_lote if p["estado"] in ["Sana", "Resiembra"]])
 fallas_act = len([p for p in palmas_lote if p["estado"] == "Falla"])
@@ -172,7 +189,12 @@ with col_nav_izq:
         """,
         unsafe_allow_html=True,
     )
-    for icon_lbl, panel_nom in [("📊\nTablero", "Tablero"), ("🌴\nConteo", "Conteo"), ("🩺\nSanidad", "Sanidad"), ("📤\nExportar", "Exportar")]:
+    for icon_lbl, panel_nom in [
+        ("📊\nTablero", "Tablero"),
+        ("🌴\nConteo", "Conteo"),
+        ("🩺\nSanidad", "Sanidad"),
+        ("📤\nExportar", "Exportar"),
+    ]:
         if st.button(
             icon_lbl,
             key=f"btn_{panel_nom}",
@@ -216,11 +238,20 @@ with col_centro:
                 t_url = "https://mt1." + "google.com" + "/vt/lyrs=s&x={x}&y={y}&z={z}"
             folium.TileLayer(tiles=t_url, attr="AgroPalma", max_zoom=21).add_to(m)
 
-            if poly_str:
-                folium.GeoJson(
-                    poly_str,
-                    style_function=lambda x: {"fillColor": "#1de9b6", "color": "#1de9b6", "weight": 2.5, "fillOpacity": 0.04},
-                ).add_to(m)
+            # Dibujar todos los lotes de la finca suavemente y resaltar el lote activo
+            for nom_l, info_l in st.session_state.lotes_kml.items():
+                if info_l.get("finca", "TRINIDAD LOTES") == finca_act:
+                    es_act = (nom_l == lote_act)
+                    folium.GeoJson(
+                        info_l["geojson"],
+                        style_function=lambda x, act=es_act: {
+                            "fillColor": "#1de9b6" if act else "#8c98be",
+                            "color": "#1de9b6" if act else "#8c98be",
+                            "weight": 3.0 if act else 1.2,
+                            "fillOpacity": 0.05 if act else 0.01,
+                        },
+                        tooltip=f"{nom_l} ({info_l['ha']} ha)",
+                    ).add_to(m)
 
             if st.session_state.ver_ndvi and poly_str:
                 geom_ndvi = gpd.read_file(poly_str).geometry.iloc[0]
@@ -299,8 +330,57 @@ with col_centro:
                     st.session_state.panel_activo = None
                     st.rerun()
 
+            # PANEL GESTOR DE FINCAS Y LOTES
+            if st.session_state.panel_activo == "Fincas":
+                st.caption("ORGANIZAR FINCAS Y CARGAR KML / GEOJSON")
+                finca_destino = st.text_input("Nombre de la Finca:", value=finca_act)
+                up_files = st.file_uploader(
+                    "Subir uno o varios archivos (.kml / .geojson)",
+                    type=["kml", "geojson", "json"],
+                    accept_multiple_files=True,
+                    key="up_multi_fincas",
+                )
+                if up_files and st.button("📥 Guardar Lotes en Finca", type="primary", use_container_width=True):
+                    total_nuevos = 0
+                    for f_up in up_files:
+                        nom_base = os.path.splitext(f_up.name)[0]
+                        gdf_p = leer_poligonos_regven(f_up.getvalue().decode("utf-8", errors="ignore"), nom_base)
+                        if not gdf_p.empty:
+                            for idx_row, r in gdf_p.iterrows():
+                                nom_lote_final = r["Name"]
+                                if nom_lote_final in st.session_state.lotes_kml and len(gdf_p) > 1:
+                                    nom_lote_final = f"{nom_base} - Lote {idx_row + 1}"
+                                st.session_state.lotes_kml[nom_lote_final] = {
+                                    "finca": finca_destino.strip() or "TRINIDAD LOTES",
+                                    "ha": float(r["Ha"]),
+                                    "lat": float(r["lat"]),
+                                    "lon": float(r["lon"]),
+                                    "geojson": gpd.GeoSeries([r.geometry]).to_json(),
+                                }
+                                st.session_state.lote_seleccionado = nom_lote_final
+                                total_nuevos += 1
+                    st.session_state.finca_seleccionada = finca_destino.strip() or "TRINIDAD LOTES"
+                    st.success(f"✅ {total_nuevos} lote(s) agregados a {st.session_state.finca_seleccionada}.")
+                    st.rerun()
+
+                if lote_act in st.session_state.lotes_kml:
+                    st.divider()
+                    st.caption("RENOMBRAR O REASIGNAR LOTE ACTUAL")
+                    nuevo_nom_lote = st.text_input("Nombre del lote:", value=lote_act)
+                    nueva_finca_lote = st.text_input("Finca asignada:", value=st.session_state.lotes_kml[lote_act].get("finca", finca_act))
+                    if st.button("✏️ Actualizar Nombre / Finca", use_container_width=True):
+                        datos_l = st.session_state.lotes_kml.pop(lote_act)
+                        datos_l["finca"] = nueva_finca_lote.strip() or "TRINIDAD LOTES"
+                        st.session_state.lotes_kml[nuevo_nom_lote.strip()] = datos_l
+                        for p in st.session_state.palmas:
+                            if p["lote"] == lote_act:
+                                p["lote"] = nuevo_nom_lote.strip()
+                        st.session_state.finca_seleccionada = datos_l["finca"]
+                        st.session_state.lote_seleccionado = nuevo_nom_lote.strip()
+                        st.rerun()
+
             # PANEL 1: TABLERO DEL LOTE
-            if st.session_state.panel_activo == "Tablero":
+            elif st.session_state.panel_activo == "Tablero":
                 tab_nov, tab_clima = st.tabs(["Novedades", "Clima & Suelo"])
                 with tab_nov:
                     st.markdown(f"**{fallas_act} fallas** ({pct_fallas}% de {ha_lote} ha)")
@@ -324,19 +404,9 @@ with col_centro:
 
             # PANEL 2: CONTEO 4 ANCLAS E IA
             elif st.session_state.panel_activo == "Conteo":
-                with st.expander("📂 Subir Lote (.kml / .geojson)", expanded=not bool(st.session_state.lotes_kml)):
-                    up_p = st.file_uploader("Polígono", type=["kml", "geojson", "json"], key="up_v10")
-                    if up_p and st.button("📥 Cargar Polígono", type="primary", use_container_width=True):
-                        gdf_p = leer_poligonos_regven(up_p.getvalue().decode("utf-8", errors="ignore"), os.path.splitext(up_p.name)[0])
-                        if not gdf_p.empty:
-                            for _, r in gdf_p.iterrows():
-                                st.session_state.lotes_kml[r["Name"]] = {
-                                    "ha": float(r["Ha"]), "lat": float(r["lat"]), "lon": float(r["lon"]),
-                                    "geojson": gpd.GeoSeries([r.geometry]).to_json(),
-                                }
-                            st.rerun()
-
-                if lote_act in st.session_state.lotes_kml:
+                if not st.session_state.lotes_kml:
+                    st.info("Haz clic arriba en **➕ Finca / Lote** para subir tu primer archivo KML o GeoJSON.")
+                elif lote_act in st.session_state.lotes_kml:
                     st.caption(f"📐 **{ha_lote} ha** · REGVEN 19N (EPSG:2202)")
                     st.markdown(f"**🎯 Anclas de Esquina ({len(st.session_state.anclas_4)}/4)**")
                     if st.session_state.clic_mapa and len(st.session_state.anclas_4) < 4:
