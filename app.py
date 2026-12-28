@@ -55,10 +55,6 @@ st.markdown(
         background: #1b0f2e; border: 1px solid #351d5c; border-radius: 14px;
         padding: 12px; margin-bottom: 10px;
     }
-    .lote-subitem {
-        background: #251540; border-left: 3px solid #00e676; border-radius: 10px;
-        padding: 8px 10px; margin-top: 6px;
-    }
     .bottom-sheet {
         background: #1b0e2e; border: 2px solid #00e676; border-radius: 18px;
         padding: 14px; margin-top: 8px;
@@ -84,7 +80,7 @@ st.markdown(
 GH_TOKEN = st.secrets.get("GITHUB_TOKEN", "").strip()
 GH_REPO = st.secrets.get("GITHUB_REPO", "andruxporras170-tech/agropalma-pro").strip()
 ARCHIVO_NUBE = "base_datos_agropalma.json"
-WHATSAPP_SOPORTE = "584140000000"  # Reemplaza con tu número de WhatsApp para pedidos de conteo
+WHATSAPP_SOPORTE = "584140000000"
 
 def url_nube():
     return f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
@@ -188,7 +184,6 @@ def leer_kml_completo(kml_texto):
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
 
-    # Respaldo nativo XML si el driver GDAL/pyogrio falla
     if gdf.empty:
         try:
             root = ET.fromstring(kml_limpio)
@@ -394,7 +389,7 @@ if "nube_cargada" not in st.session_state:
     st.session_state.nube_cargada = True
 
 defaults = {
-    "vista_app": "Fincas",
+    "vista_app": "Lote" if (st.session_state.fincas_db or st.session_state.palmas_db) else "Fincas",
     "finca_activa": None,
     "lote_activo": None,
     "punto_pendiente": None,
@@ -489,7 +484,7 @@ def obtener_capa_satelital_limpia(bounds_wgs84, geom_wgs84_json, anio):
 @st.cache_data(show_spinner=False)
 def obtener_suelo(lat, lon):
     url = (
-        f"https://isric.org"
+        "https://isric.org"
         f"?lon={lon}&lat={lat}&property=phh2o&property=clay&property=sand&property=soc"
         "&depth=0-30cm&value=mean"
     )
@@ -511,7 +506,7 @@ def obtener_suelo(lat, lon):
         return {"pH": 5.6, "Arcilla": 31.0, "Arena": 39.0, "CO": 18.0}
 
 # ==============================================================================
-# VISTA 1: FINCAS DE ANDRUX (ESTILO VITA CAMPO: LISTA DE FINCAS/LOTES + MAPA)
+# VISTA 1: FINCAS DE ANDRUX (LISTA DE FINCAS/LOTES + MAPA GENERAL)
 # ==============================================================================
 if st.session_state.vista_app == "Fincas" or (
     not st.session_state.fincas_db and not st.session_state.palmas_db
@@ -537,14 +532,12 @@ if st.session_state.vista_app == "Fincas" or (
                 st.warning("No se encontraron datos guardados aún en la nube.")
 
         resumen_fincas = []
-        todos_gdfs = []
         colores_finca = ["#00e676", "#ffca28", "#ab47bc", "#00e5ff", "#ff7043"]
 
         for idx_f, (nom, kml_str) in enumerate(st.session_state.fincas_db.items()):
             gdf_f = leer_kml_completo(kml_str)
             if not gdf_f.empty:
                 gdf_f["Finca"] = nom
-                todos_gdfs.append(gdf_f)
                 p_finca = len([p for p in st.session_state.palmas_db if p["Finca"].upper() == nom.upper()])
                 resumen_fincas.append({
                     "Finca": nom,
@@ -562,7 +555,6 @@ if st.session_state.vista_app == "Fincas" or (
             total_ha = sum(r["Hectáreas"] for r in resumen_fincas)
             st.caption(f"**{len(resumen_fincas)} fincas · {total_lotes} lotes · {total_ha:.1f} ha**")
 
-            # Botón de acceso rápido al último lote trabajado
             ultimo_lote_label = (
                 f"Seguir en {st.session_state.lote_activo}"
                 if st.session_state.lote_activo
@@ -582,9 +574,11 @@ if st.session_state.vista_app == "Fincas" or (
             for rf in resumen_fincas:
                 gdf_f = rf["gdf"]
                 coincide_finca = not busqueda or busqueda.lower() in rf["Finca"].lower()
-                lotes_filtrados = gdf_f[
-                    gdf_f["Name"].str.lower().str.contains(busqueda.lower())
-                ] if busqueda and not coincide_finca else gdf_f
+                lotes_filtrados = (
+                    gdf_f[gdf_f["Name"].str.lower().str.contains(busqueda.lower())]
+                    if busqueda and not coincide_finca
+                    else gdf_f
+                )
 
                 if not coincide_finca and lotes_filtrados.empty:
                     continue
