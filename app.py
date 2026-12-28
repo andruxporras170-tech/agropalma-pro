@@ -987,7 +987,7 @@ with col_izq:
 if col_der_panel is not None:
     with col_der_panel:
         with st.container(border=True):
-            # 1. Editor de palma existente (al tocar un punto ya marcado)
+            # 1. Editor de palma existente
             if st.session_state.palma_editando_idx is not None and 0 <= st.session_state.palma_editando_idx < len(st.session_state.palmas_db):
                 idx_ed = st.session_state.palma_editando_idx
                 p_ed = st.session_state.palmas_db[idx_ed]
@@ -1001,7 +1001,6 @@ if col_der_panel is not None:
 
                 st.caption(f"📍 {p_ed['Lat']}, {p_ed['Lon']}")
 
-                # Controles finos para centrar el punto en el cogollo (pasos de 0.5 m)
                 st.markdown("**🎯 Centrar en Cogollo (±0.5 m):**")
                 cm_n1, cm_n2, cm_n3 = st.columns(3)
                 if cm_n2.button("⬆️ N", key="mv_n", use_container_width=True):
@@ -1019,7 +1018,6 @@ if col_der_panel is not None:
                     desplazar_palma_metros(idx_ed, -0.5, 0.0)
                     st.rerun()
 
-                # Si hizo otro clic cerca para reubicar directamente el punto
                 if st.session_state.punto_pendiente:
                     n_lat, n_lon = st.session_state.punto_pendiente
                     if st.button(f"📌 Mover punto a clic ({n_lat}, {n_lon})", use_container_width=True):
@@ -1050,7 +1048,7 @@ if col_der_panel is not None:
                     st.session_state.punto_pendiente = None
                     st.rerun()
 
-            # 2. Agregar nueva palma al tocar un espacio vacío
+            # 2. Agregar nueva palma
             elif st.session_state.punto_pendiente:
                 lat_n, lon_n = st.session_state.punto_pendiente
                 palmas_en_linea = [p for p in palmas_lote if p["Linea"] == st.session_state.linea_actual]
@@ -1200,7 +1198,6 @@ if col_der_panel is not None:
 
 # --- MAPA CENTRAL UNIFICADO ---
 with col_mapa:
-    # Si hay una palma en edición, centrar suavemente en ella
     if st.session_state.palma_editando_idx is not None and 0 <= st.session_state.palma_editando_idx < len(st.session_state.palmas_db):
         p_foco = st.session_state.palmas_db[st.session_state.palma_editando_idx]
         centro_vista = [p_foco["Lat"], p_foco["Lon"]]
@@ -1295,7 +1292,6 @@ with col_mapa:
                     opacity=0.50,
                 ).add_to(mapa)
 
-            # Mostrar medidas en metros (máximo 250 etiquetas más cercanas al centro para mantener fluidez)
             if st.session_state.ver_metros_malla and etiquetas_dist:
                 etiquetas_dist.sort(key=lambda e: math.hypot(e[0] - centro_vista[0], e[1] - centro_vista[1]))
                 for m_lat_p, m_lon_p, d_val in etiquetas_dist[:250]:
@@ -1314,10 +1310,10 @@ with col_mapa:
 
     if st.session_state.sw_puntos and palmas_lote:
         colores_est = {
-            "Sana": "#1de9b6",          # Verde: Palma Sana
-            "Palma Joven": "#ffea00",   # Amarillo: Palma Joven
-            "Resiembra": "#ffab00",     # Ámbar: Resiembra
-            "Falla": "#ff1744",         # Rojo: Falla / Puesto vacío
+            "Sana": "#1de9b6",
+            "Palma Joven": "#ffea00",
+            "Resiembra": "#ffab00",
+            "Falla": "#ff1744",
             "Por confirmar": "#00e5ff",
         }
         for idx_db_p, p in zip(palmas_lote_indices, palmas_lote):
@@ -1325,7 +1321,8 @@ with col_mapa:
                 continue
             es_editada = (st.session_state.palma_editando_idx == idx_db_p)
             col_p = "#ffffff" if es_editada else ("#ff1744" if p.get("Caso") else colores_est.get(p["Estado"], "#1de9b6"))
-                        folium.CircleMarker(
+            txt_tip = f"Clic para editar/centrar: L{p['Codigo']} - {p['Estado']}"
+            folium.CircleMarker(
                 location=[p["Lat"], p["Lon"]],
                 radius=7.5 if es_editada else 4.5,
                 color="#00e5ff" if es_editada else col_p,
@@ -1333,7 +1330,7 @@ with col_mapa:
                 fill=True,
                 fill_color=col_p,
                 fill_opacity=0.95,
-                tooltip=f"Clic para editar/centrar: L{p['Codigo']} · {p['Estado']}",
+                tooltip=txt_tip,
             ).add_to(mapa)
             if st.session_state.sw_numeros:
                 folium.Marker(
@@ -1358,7 +1355,6 @@ with col_mapa:
             st.session_state.ultimo_clic = clic_actual
             pt_clic_lote = Point(clic_actual[1], clic_actual[0])
 
-            # 1. Verificar si tocó otro lote vecino para cambiar de lote
             cambio_lote = False
             if tiene_kml and not gdf_lotes.empty and (geom_lote_act is None or not geom_lote_act.contains(pt_clic_lote)):
                 otro_lote = gdf_lotes[gdf_lotes.geometry.contains(pt_clic_lote)]
@@ -1372,11 +1368,9 @@ with col_mapa:
                         cambio_lote = True
 
             if not cambio_lote:
-                # 2. Si ya está editando una palma, guardar el nuevo clic como destino para re-centrarla
                 if st.session_state.palma_editando_idx is not None:
                     st.session_state.punto_pendiente = clic_actual
                 else:
-                    # 3. Buscar si tocó una palma existente (radio <= 3.6 metros) para editarla/centrarla
                     idx_cercano = None
                     dist_min_clic = 999.0
                     m_lat_c = 111320.0
