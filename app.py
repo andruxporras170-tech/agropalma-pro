@@ -27,7 +27,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# --- ESTILO VISUAL OSCURO PREMIUM (ESTILO VITA CAMPO) ---
+# --- ESTILO VISUAL OSCURO PREMIUM ---
 st.markdown(
     """
 <style>
@@ -41,7 +41,7 @@ st.markdown(
         display: flex; align-items: center; justify-content: space-between;
     }
     .nav-crumb { font-size: 14px; font-weight: 600; color: #e0d4fc; }
-    .nav-crumb span { color: #00e676; }
+    .nav-crumb span { color: #1de9b6; }
 
     .card-conteo {
         background: linear-gradient(145deg, #1b0e2e 0%, #24133d 100%);
@@ -101,6 +101,15 @@ st.markdown(
     .linea-pill {
         background: #281642; border: 1px solid #4a2a7a; border-radius: 10px;
         padding: 7px; text-align: center; font-weight: 800; font-size: 15px; color: #ffffff;
+    }
+
+    .legend-bar {
+        background: #161b26; border: 1px solid #303a4f; border-radius: 10px;
+        padding: 8px 12px; margin-top: 6px; color: #ffffff; font-size: 12px;
+    }
+    .legend-grad {
+        height: 10px; border-radius: 5px; margin: 5px 0;
+        background: linear-gradient(90deg, #2e7d32 0%, #9ccc65 30%, #ffee58 60%, #ff7043 85%, #d32f2f 100%);
     }
 
     div.stButton > button[kind="primary"] {
@@ -190,7 +199,7 @@ def guardar_en_nube():
     st.error(f"❌ Error de red al guardar en nube: {e}")
     return False
 
-# --- LECTOR Y GENERADOR DE KML BLINDADO (SOPORTA POLÍGONOS Y PUNTOS) ---
+# --- LECTOR Y GENERADOR DE KML BLINDADO (SOPORTA 2D Y 3D) ---
 def leer_kml_completo(kml_texto, solo_poligonos=True):
   if not kml_texto or "<kml" not in kml_texto.lower():
     return gpd.GeoDataFrame()
@@ -261,7 +270,101 @@ def leer_kml_completo(kml_texto, solo_poligonos=True):
   gdf["lon"] = gdf.geometry.centroid.x
   return gdf
 
-# --- CONTEO AUTOMÁTICO DE PALMAS DESDE KML (PUNTOS O MALLA TRESBOLILLO EN POLÍGONO) ---
+def gdf_a_kml_texto(gdf, nombre_doc="Finca"):
+  placemarks = []
+  for idx, row in gdf.iterrows():
+    geom = row.geometry
+    if geom is None or geom.is_empty:
+      continue
+    poly = geom.geoms[0] if geom.geom_type == "MultiPolygon" else geom
+    if poly.geom_type != "Polygon":
+      continue
+    coords_str = " ".join([f"{c[0]},{c[1]},0" for c in poly.exterior.coords])
+    nombre_lote = str(row.get("Name", f"Lote {idx+1}"))
+    placemarks.append(f"""
+    <Placemark>
+      <name>{nombre_lote}</name>
+      <Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>
+    </Placemark>""")
+  return f"""<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://opengis.net">
+<Document><name>{nombre_doc}</name>{''.join(placemarks)}</Document>
+</kml>"""
+
+def generar_svg_poligono(geom, color="#1de9b6"):
+  try:
+    if geom is None or geom.is_empty:
+      return "🌴"
+    minx, miny, maxx, maxy = geom.bounds
+    w = max(maxx - minx, 1e-6)
+    h = max(maxy - miny, 1e-6)
+    poly = geom.geoms[0] if geom.geom_type == "MultiPolygon" else geom
+    coords = list(poly.exterior.coords)
+    pts_svg = " ".join(
+        [f"{round(((c[0] - minx) / w) * 30 + 4, 1)},{round((1 - (c[1] - miny) / h) * 30 + 4, 1)}" for c in coords]
+    )
+    return f"<svg width='38' height='38' viewBox='0 0 38 38'><polygon points='{pts_svg}' fill='{color}22' stroke='{color}' stroke-width='2.2'/></svg>"
+  except Exception:
+    return "🌴"
+
+# --- INTERPOLADOR ESPACIAL IDW (ESTILO GEOFREGALVIS PARA PLAGAS Y CENSOS) ---
+@st.cache_data(show_spinner=False)
+def generar_raster_interpolado(lats, lons, vals, radio_m=45.0):
+  lats = np.array(lats, dtype=float)
+  lons = np.array(lons, dtype=float)
+  vals = np.array(vals, dtype=float)
+
+  # Aproximación metros por grado en latitud media
+  lat_m = np.mean(lats)
+  m_per_deg_lat = 111320.0
+  m_per_deg_lon = 111320.0 * math.cos(math.radians(lat_m))
+
+  pad_lat = (radio_m * 1.15) / m_per_deg_lat
+  pad_lon = (radio_m * 1.15) / m_per_deg_lon
+
+  min_lat, max_lat = float(np.min(lats) - pad_lat), float(np.max(lats) + pad_lat)
+  min_lon, max_lon = float(np.min(lons) - pad_lon), float(np.max(lons) + pad_lon)
+
+  nx, ny = 180, 180
+  grid_lon = np.linspace(min_lon, max_lon, nx)
+  grid_lat = np.linspace(max_lat, min_lat, ny)  # Norte a Sur
+  gx, gy = np.meshgrid(grid_lon, grid_lat)
+
+  # Distancias en metros desde cada celda a cada punto muestreado
+  dx = (gx[:, :, None] - lons[None, None, :]) * m_per_deg_lon
+  dy = (gy[:, :, None] - lats[None, None, :]) * m_per_deg_lat
+  dist = np.sqrt(dx**2 + dy**2)
+
+  min_dist = np.min(dist, axis=2)
+  mascara_fuera = min_dist > radio_m
+
+  dist_safe = np.maximum(dist, 0.5)
+  pesos = 1.0 / (dist_safe**2)
+  # Anular influencia más allá de 2.5 veces el radio
+  pesos = np.where(dist <= radio_m * 2.5, pesos, 0.0)
+  suma_pesos = np.sum(pesos, axis=2)
+
+  interp = np.where(suma_pesos > 0, np.sum(pesos * vals[None, None, :], axis=2) / np.maximum(suma_pesos, 1e-12), np.nan)
+  interp = np.where(mascara_fuera, np.nan, interp)
+
+  vmin = float(np.nanmin(vals))
+  vmax = float(np.nanmax(vals))
+  if math.isclose(vmin, vmax):
+    vmax = vmin + 1.0
+
+  fig, ax = plt.subplots(figsize=(6, 6), dpi=160)
+  ax.axis("off")
+  # Paleta Verde -> Amarillo -> Rojo (RdYlGn_r)
+  ax.imshow(interp, cmap="RdYlGn_r", vmin=vmin, vmax=vmax, aspect="auto")
+  buf = BytesIO()
+  plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0, transparent=True)
+  plt.close(fig)
+
+  img_b64 = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
+  bounds = [[min_lat, min_lon], [max_lat, max_lon]]
+  return img_b64, bounds, vmin, vmax
+
+# --- CONTEO AUTOMÁTICO DE PALMAS DESDE KML ---
 def contar_palmas_desde_kml_puntos(kml_texto, finca_destino, lote_destino, geom_lote=None):
   gdf_pts = leer_kml_completo(kml_texto, solo_poligonos=False)
   if gdf_pts.empty:
@@ -275,7 +378,6 @@ def contar_palmas_desde_kml_puntos(kml_texto, finca_destino, lote_destino, geom_
   if gdf_pts.empty:
     return []
 
-  # Ordenar de Oeste a Este (líneas) y Sur a Norte (palmas)
   gdf_pts["x"] = gdf_pts.geometry.x
   gdf_pts["y"] = gdf_pts.geometry.y
   gdf_pts = gdf_pts.sort_values(by=["x", "y"]).reset_index(drop=True)
@@ -284,7 +386,7 @@ def contar_palmas_desde_kml_puntos(kml_texto, finca_destino, lote_destino, geom_
   linea_idx = 1
   palma_idx = 1
   x_ref = gdf_pts.loc[0, "x"]
-  umbral_linea = 0.000045  # ~5 metros en grados
+  umbral_linea = 0.000045
 
   for _, r in gdf_pts.iterrows():
     if abs(r["x"] - x_ref) > umbral_linea:
@@ -346,43 +448,6 @@ def generar_conteo_tresbolillo_kml(geom_poligono, finca_destino, lote_destino, d
       linea_num += 1
     x += dx
   return puntos_validos
-
-def gdf_a_kml_texto(gdf, nombre_doc="Finca"):
-  placemarks = []
-  for idx, row in gdf.iterrows():
-    geom = row.geometry
-    if geom is None or geom.is_empty:
-      continue
-    poly = geom.geoms[0] if geom.geom_type == "MultiPolygon" else geom
-    if poly.geom_type != "Polygon":
-      continue
-    coords_str = " ".join([f"{x},{y},0" for x, y in poly.exterior.coords])
-    nombre_lote = str(row.get("Name", f"Lote {idx+1}"))
-    placemarks.append(f"""
-    <Placemark>
-      <name>{nombre_lote}</name>
-      <Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>
-    </Placemark>""")
-  return f"""<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://opengis.net">
-<Document><name>{nombre_doc}</name>{''.join(placemarks)}</Document>
-</kml>"""
-
-def generar_svg_poligono(geom, color="#1de9b6"):
-  try:
-    if geom is None or geom.is_empty:
-      return "🌴"
-    minx, miny, maxx, maxy = geom.bounds
-    w = max(maxx - minx, 1e-6)
-    h = max(maxy - miny, 1e-6)
-    poly = geom.geoms[0] if geom.geom_type == "MultiPolygon" else geom
-    coords = list(poly.exterior.coords)
-    pts_svg = " ".join(
-        [f"{round(((x - minx) / w) * 30 + 4, 1)},{round((1 - (y - miny) / h) * 30 + 4, 1)}" for x, y in coords]
-    )
-    return f"<svg width='38' height='38' viewBox='0 0 38 38'><polygon points='{pts_svg}' fill='{color}22' stroke='{color}' stroke-width='2.2'/></svg>"
-  except Exception:
-    return "🌴"
 
 # --- IMPORTADOR / EXPORTADOR VITAIA Y GIS ---
 def importar_csv_vitaia(df_csv, incluir_quitadas=False):
@@ -491,6 +556,10 @@ if "foco_mapa" not in st.session_state:
   st.session_state.foco_mapa = None
 if "lote_previo" not in st.session_state:
   st.session_state.lote_previo = None
+if "df_geomapa" not in st.session_state:
+  st.session_state.df_geomapa = None
+if "nombre_csv_geomapa" not in st.session_state:
+  st.session_state.nombre_csv_geomapa = ""
 
 def restar_linea():
   if st.session_state.linea_actual > 1:
@@ -689,7 +758,7 @@ if st.session_state.vista_app == "Fincas" or (not st.session_state.fincas_db and
   st.stop()
 
 # ==============================================================================
-# VISTA 2: MAPA OPERATIVO DE LOTE + CONTEO CON KML + EDICIÓN Y MEDICIÓN
+# VISTA 2: MAPA OPERATIVO DE LOTE + GEOMAPA INTERPOLADO + KML
 # ==============================================================================
 fincas_disp = list(st.session_state.fincas_db.keys())
 if not fincas_disp and st.session_state.palmas_db:
@@ -832,18 +901,108 @@ with col_izq:
       unsafe_allow_html=True,
   )
 
-  # --- PESTAÑAS DE HERRAMIENTAS ---
+  # --- PESTAÑAS DE HERRAMIENTAS (INCLUYE GEOMAPA DE CENSOS/PLAGAS) ---
   filtro_mod = st.radio(
-      "Sección", ["Todo", "Contar KML", "Sanidad", "Mapas NDVI"], horizontal=True, label_visibility="collapsed"
+      "Sección", ["Todo", "GeoMapa", "Contar KML", "Sanidad", "NDVI"], horizontal=True, label_visibility="collapsed"
   )
 
   sw_puntos, sw_numeros, filtro_linea, sw_ndvi, anio_ndvi = True, False, "Todas", False, "2025"
+  geomapa_activo = False
+  geomapa_datos = None
+  vista_geomapa = "Mapa"
 
   if filtro_mod == "Todo":
     sw_puntos = st.toggle("Mostrar puntos de palmas", value=True)
     sw_numeros = st.toggle("Etiquetas línea·palma", value=False)
     lineas_disp = sorted(list(set(p["Linea"] for p in palmas_lote)))
     filtro_linea = st.selectbox("Filtrar por Línea:", ["Todas"] + [f"Línea {l}" for l in lineas_disp])
+
+  elif filtro_mod == "GeoMapa":
+    geomapa_activo = True
+    st.markdown("#### ⠿ GeoMapa Plagas & Censos")
+    st.caption("De puntos de campo a ráster interpolado")
+
+    fuente_geo = st.radio("Fuente de datos:", ["Censo CSV externo", "Plagas/Fallas del lote"], horizontal=True)
+
+    if fuente_geo == "Censo CSV externo":
+      up_geo_csv = st.file_uploader("Importar CSV (Censo producción / plagas)", type=["csv"], key="geo_csv_up")
+      if up_geo_csv is not None:
+        df_raw_g = pd.read_csv(up_geo_csv)
+        st.session_state.df_geomapa = df_raw_g
+        st.session_state.nombre_csv_geomapa = up_geo_csv.name
+
+      if st.session_state.df_geomapa is not None:
+        df_g = st.session_state.df_geomapa.copy()
+        cols_all = df_g.columns.tolist()
+        lat_default = next((c for c in cols_all if "lat" in c.lower()), cols_all[0])
+        lon_default = next((c for c in cols_all if "lon" in c.lower() or "lng" in c.lower()), cols_all[min(1, len(cols_all) - 1)])
+
+        c_lat, c_lon = st.columns(2)
+        with c_lat:
+          col_lat = st.selectbox("Latitud", cols_all, index=cols_all.index(lat_default))
+        with c_lon:
+          col_lon = st.selectbox("Longitud", cols_all, index=cols_all.index(lon_default))
+
+        cols_num = [
+            c for c in cols_all
+            if c not in [col_lat, col_lon, "id", "ID"] and pd.api.types.is_numeric_dtype(df_g[c])
+        ]
+        if not cols_num:
+          cols_num = [c for c in cols_all if c not in [col_lat, col_lon]]
+
+        var_interp = st.selectbox("Variable a interpolar", cols_num)
+        radio_interp = st.slider("Radio de influencia (m):", min_value=15, max_value=120, value=45, step=5)
+        vista_geomapa = st.radio("Vista:", ["Mapa", "Gráfica"], horizontal=True)
+
+        df_clean = df_g[[col_lat, col_lon, var_interp]].copy()
+        df_clean[col_lat] = pd.to_numeric(df_clean[col_lat], errors="coerce")
+        df_clean[col_lon] = pd.to_numeric(df_clean[col_lon], errors="coerce")
+        df_clean[var_interp] = pd.to_numeric(df_clean[var_interp], errors="coerce")
+        total_filas = len(df_clean)
+        df_valid = df_clean.dropna()
+        descartados = total_filas - len(df_valid)
+
+        st.caption(
+            f"**{st.session_state.nombre_csv_geomapa}**: {len(df_valid)} puntos válidos, {descartados} descartados por datos vacíos."
+        )
+
+        if len(df_valid) >= 3:
+          geomapa_datos = {
+              "lats": df_valid[col_lat].tolist(),
+              "lons": df_valid[col_lon].tolist(),
+              "vals": df_valid[var_interp].tolist(),
+              "var": var_interp,
+              "radio": float(radio_interp),
+          }
+          centro_lote = [float(df_valid[col_lat].mean()), float(df_valid[col_lon].mean())]
+        else:
+          st.warning("Se necesitan al menos 3 puntos numéricos válidos para interpolar.")
+    else:
+      # Interpolación directa desde las palmas del lote activo (1 = novedad/falla, 0 = sana)
+      if len(palmas_lote) >= 3:
+        plagas_unicas = sorted(list(set(p["Caso"] for p in palmas_lote if p.get("Caso"))))
+        opciones_lote = ["Todas las novedades / Fallas"] + plagas_unicas
+        filtro_plaga_geo = st.selectbox("Variable del lote a interpolar:", opciones_lote)
+        radio_interp = st.slider("Radio de influencia (m):", min_value=15, max_value=120, value=40, step=5)
+        vista_geomapa = st.radio("Vista:", ["Mapa", "Gráfica"], horizontal=True)
+
+        lats_l = [p["Lat"] for p in palmas_lote]
+        lons_l = [p["Lon"] for p in palmas_lote]
+        if filtro_plaga_geo == "Todas las novedades / Fallas":
+          vals_l = [1.0 if (p.get("Caso") or p["Estado"] != "Sana") else 0.0 for p in palmas_lote]
+        else:
+          vals_l = [1.0 if p.get("Caso") == filtro_plaga_geo else 0.0 for p in palmas_lote]
+
+        geomapa_datos = {
+            "lats": lats_l,
+            "lons": lons_l,
+            "vals": vals_l,
+            "var": filtro_plaga_geo,
+            "radio": float(radio_interp),
+        }
+      else:
+        st.info("Marca o importa al menos 3 palmas en este lote para generar el mapa de calor.")
+
   elif filtro_mod == "Contar KML":
     st.markdown("**1. Contar desde KML de puntos (QGIS / DetectorPalmas)**")
     up_pts_kml = st.file_uploader("Subir KML de puntos (.kml)", type=["kml"], key="kml_pts_up")
@@ -864,176 +1023,9 @@ with col_izq:
     if geom_lote_act is not None:
       dist_m = st.number_input("Distancia entre palmas (m):", min_value=6.0, max_value=12.0, value=9.0, step=0.5)
       if st.button("🌴 Generar Conteo Tresbolillo en Lote", use_container_width=True):
-        # Reemplaza conteo previo de este lote si se regenera
         st.session_state.palmas_db = [
             p for p in st.session_state.palmas_db
             if not (p["Finca"].upper() == finca_sel.upper() and p["Lote"].upper() == lote_sel.upper())
         ]
         generadas = generar_conteo_tresbolillo_kml(geom_lote_act, finca_sel, lote_sel, dist_m)
-        st.session_state.palmas_db.extend(generadas)
-        st.success(f"✅ ¡{len(generadas):,} palmas generadas en {lote_sel}!")
-        st.rerun()
-    else:
-      st.caption("Carga primero el polígono KML de este lote.")
-  elif filtro_mod == "Sanidad":
-    plaga = st.selectbox("Reportar novedad sanitaria:", ["Pudrición Cogollo (PC)", "Rata (RAT)", "Flecha", "Anillo Rojo"])
-    if st.button("+ Registrar Caso en Lote", use_container_width=True):
-      st.session_state.casos_sanidad.append({
-          "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
-          "Finca": finca_sel, "Lote": lote_sel, "Evento": plaga,
-      })
-      st.success(f"Registrado: {plaga}")
-  elif filtro_mod == "Mapas NDVI":
-    sw_ndvi = st.toggle("Activar Verdor Sentinel-2 (NDVI)", value=True)
-    anio_ndvi = st.selectbox("Periodo Satélite:", ["2025", "2024", "Última limpia"])
-
-with col_der:
-  st.markdown(
-      f"""<div class='top-nav'>
-      <div class='nav-crumb'>🌴 Fincas &nbsp;›&nbsp; {finca_sel} &nbsp;›&nbsp; <span>{lote_sel}</span></div>
-      <div style='font-size:12px; color:#e0d4fc;'>🌡️ <b>{t_act}°C</b> ({t_min}°–{t_max}°) &nbsp;|&nbsp; 💧 {lluvia_15} mm</div>
-      </div>""",
-      unsafe_allow_html=True,
-  )
-
-  mapa = folium.Map(location=centro_lote, zoom_start=17, max_zoom=21)
-  host_g = "mt1." + "google.com"
-  folium.TileLayer(
-      tiles=f"https://{host_g}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
-      attr="Google Satellite", max_zoom=21,
-  ).add_to(mapa)
-
-  LocateControl(auto_start=False, position="topleft").add_to(mapa)
-
-  # --- HERRAMIENTA DE MEDICIÓN DE DISTANCIAS Y ÁREAS ---
-  MeasureControl(
-      position="topleft",
-      primary_length_unit="meters",
-      secondary_length_unit="kilometers",
-      primary_area_unit="hectares",
-      secondary_area_unit="sqmeters",
-  ).add_to(mapa)
-
-  # --- HERRAMIENTA DE DIBUJO Y EDICIÓN DE POLÍGONOS Y LÍNEAS ---
-  Draw(
-      export=False,
-      position="topleft",
-      draw_options={
-          "polyline": {"shapeOptions": {"color": "#ffab00", "weight": 3}},
-          "polygon": {"allowIntersection": False, "shapeOptions": {"color": "#1de9b6", "weight": 2.5, "fillOpacity": 0.2}},
-          "rectangle": {"shapeOptions": {"color": "#00e5ff", "weight": 2.5}},
-          "circle": False,
-          "circlemarker": False,
-          "marker": False,
-      },
-      edit_options={"edit": True, "remove": True},
-  ).add_to(mapa)
-
-  if tiene_kml and not gdf_lotes.empty:
-    folium.GeoJson(
-        gdf_lotes,
-        style_function=lambda feat: {
-            "fillColor": "#1de9b6" if feat["properties"]["Name"] == lote_sel else "#00e5ff",
-            "color": "#1de9b6" if feat["properties"]["Name"] == lote_sel else "#7c4dff",
-            "weight": 3 if feat["properties"]["Name"] == lote_sel else 1.5,
-            "fillOpacity": 0.10 if feat["properties"]["Name"] == lote_sel else 0.04,
-        },
-        tooltip=folium.GeoJsonTooltip(fields=["Name", "Ha"], aliases=["Lote:", "Área (ha):"]),
-    ).add_to(mapa)
-
-    if sw_ndvi:
-      gdf_sel = gdf_lotes[gdf_lotes["Name"] == lote_sel]
-      with st.spinner("Cargando Sentinel-2 NDVI..."):
-        img_ndvi, fecha_ndvi = obtener_capa_satelital_limpia(
-            tuple(gdf_sel.total_bounds), gdf_sel.to_json(), anio_ndvi
-        )
-      if img_ndvi:
-        b = gdf_sel.total_bounds
-        folium.raster_layers.ImageOverlay(
-            image=img_ndvi, bounds=[[b[1], b[0]], [b[3], b[2]]], opacity=0.65
-        ).add_to(mapa)
-        st.caption(f"🛰️ Imagen Sentinel-2 sin nubes del **{fecha_ndvi}**")
-
-  colores_estado = {
-      "Sana": "#1de9b6",
-      "Falla": "#ff5252",
-      "Resiembra": "#ffab00",
-      "Por confirmar": "#00e5ff",
-  }
-
-  if sw_puntos and palmas_lote:
-    for p in palmas_lote:
-      if filtro_linea != "Todas" and f"Línea {p['Linea']}" != filtro_linea:
-        continue
-      col_p = "#ff1744" if p.get("Caso") else colores_estado.get(p["Estado"], "#1de9b6")
-      folium.CircleMarker(
-          location=[p["Lat"], p["Lon"]], radius=4.2,
-          color="#130921", weight=1, fill=True,
-          fill_color=col_p, fill_opacity=0.95,
-          popup=f"L{p['Codigo']} · {p['Estado']} {p.get('Caso', '')}",
-      ).add_to(mapa)
-
-      if sw_numeros:
-        folium.Marker(
-            location=[p["Lat"], p["Lon"]],
-            icon=folium.DivIcon(
-                html=f"<div style='font-size:9px; color:#ffffff; font-weight:bold; text-shadow:1px 1px 2px #000;'>{p['Codigo']}</div>"
-            ),
-        ).add_to(mapa)
-
-  if st.session_state.punto_pendiente:
-    lat_p, lon_p = st.session_state.punto_pendiente
-    folium.CircleMarker(
-        location=[lat_p, lon_p], radius=9,
-        color="#1de9b6", weight=3, fill=True, fill_color="#1de9b6", fill_opacity=0.35,
-    ).add_to(mapa)
-
-  res_mapa = st_folium(
-      mapa, width=1150, height=520,
-      key=f"mapa_{finca_sel}_{lote_sel}",
-      returned_objects=["last_clicked", "all_drawings"],
-  )
-
-  # --- PROCESAR POLÍGONOS O LÍNEAS DIBUJADOS EN EL MAPA ---
-  dibujos = res_mapa.get("all_drawings") if res_mapa else None
-  if dibujos and len(dibujos) > 0:
-    ultimo_dibujo = dibujos[-1]
-    geom_dib = shape(ultimo_dibujo["geometry"])
-    gdf_dib = gpd.GeoDataFrame([{"geometry": geom_dib}], crs="EPSG:4326").to_crs(epsg=3857)
-    if geom_dib.geom_type in ["Polygon", "MultiPolygon"]:
-      area_ha = round(gdf_dib.geometry.area.iloc[0] / 10000, 3)
-      perim_m = round(gdf_dib.geometry.length.iloc[0], 1)
-      with st.container():
-        c_d1, c_d2, c_d3 = st.columns([1.8, 1.5, 1.2])
-        with c_d1:
-          st.success(f"📐 Polígono trazado: **{area_ha} ha** · Perímetro: **{perim_m} m**")
-        with c_d2:
-          nuevo_nom_lote = st.text_input("Nombre del Lote:", value=lote_sel, label_visibility="collapsed")
-        with c_d3:
-          if st.button("💾 Guardar / Reemplazar Lote", type="primary", use_container_width=True):
-            if tiene_kml and not gdf_lotes.empty:
-              if nuevo_nom_lote in gdf_lotes["Name"].values:
-                gdf_lotes.loc[gdf_lotes["Name"] == nuevo_nom_lote, "geometry"] = geom_dib.buffer(0)
-              else:
-                nueva_fila = gpd.GeoDataFrame([{"Name": nuevo_nom_lote, "geometry": geom_dib.buffer(0)}], crs="EPSG:4326")
-                gdf_lotes = pd.concat([gdf_lotes[["Name", "geometry"]], nueva_fila], ignore_index=True)
-              st.session_state.fincas_db[finca_sel] = gdf_a_kml_texto(gdf_lotes, finca_sel)
-              guardar_en_nube()
-              st.success(f"✅ Lote '{nuevo_nom_lote}' actualizado en {finca_sel}")
-              st.rerun()
-    elif geom_dib.geom_type in ["LineString", "MultiLineString"]:
-      long_m = round(gdf_dib.geometry.length.iloc[0], 2)
-      st.info(f"📏 Línea trazada: **{long_m} metros** ({round(long_m / 1000, 3)} km)")
-
-  if res_mapa and res_mapa.get("last_clicked") and not dibujos:
-    clic = res_mapa["last_clicked"]
-    coord_clic = (round(clic["lat"], 7), round(clic["lng"], 7))
-    if coord_clic != st.session_state.ultimo_clic:
-      st.session_state.ultimo_clic = coord_clic
-      st.session_state.punto_pendiente = coord_clic
-      st.rerun()
-
-  # --- BARRA INFERIOR DE CONTEO A PIE ---
-  palmas_en_linea = [p for p in palmas_lote if p["Linea"] == st.session_state.linea_actual]
-  sig_num = len(palmas_en_linea) + 1
-  cod_siguiente
+        st.session
