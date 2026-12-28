@@ -438,4 +438,3 @@ with col_mapa:
         poly_str = None
 
     render_visor_gps_direccional(centro[0], centro[1], palmas_lote, poly_str, solo_fallas=solo_fallas)
-
