@@ -3,6 +3,7 @@ streamlit-folium
 folium
 geopandas
 shapely
+pyproj
 scipy
 scikit-image
 numpy
@@ -13,3 +14,5 @@ matplotlib
 pystac-client
 planetary-computer
 rasterio
+ultralytics
+opencv-python-headless
