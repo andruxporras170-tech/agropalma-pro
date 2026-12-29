@@ -1,4 +1,5 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from io import BytesIO
 import json
@@ -12,6 +13,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 from PIL import Image
+import rasterio
 import requests
 from scipy.spatial import Delaunay
 from shapely.geometry import Point, Polygon
@@ -27,7 +29,7 @@ except Exception:
     YOLO_DISPONIBLE = False
 
 st.set_page_config(
-    page_title="AgroPalma PRUEBA · YOLOv8 & REGVEN 19N",
+    page_title="AgroPalma PRUEBA · Auditoría YOLOv8 sobre Malla",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -109,7 +111,7 @@ def guardar_nube():
         "palmas": st.session_state.palmas,
     }
     b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("utf-8")
-    body = {"message": f"Prueba AgroPalma YOLOv8 {payload['actualizado']}", "content": b64}
+    body = {"message": f"Auditoría Malla YOLOv8 {payload['actualizado']}", "content": b64}
     if sha:
         body["sha"] = sha
     try:
@@ -124,10 +126,10 @@ def guardar_nube():
 
 # --- CARGA EN CACHÉ DEL MODELO YOLOV8 ---
 @st.cache_resource
-def cargar_modelo_yolo(ruta_modelo="best.pt"):
+def cargar_modelo_yolo(ruta_modelo="detector_palmas.pt"):
     if not YOLO_DISPONIBLE:
         return None
-    for candidata in [ruta_modelo, "best.pt", "detector_palmas.pt"]:
+    for candidata in [ruta_modelo, "detector_palmas.pt", "best.pt", "detector_palma.pt"]:
         if os.path.exists(candidata):
             return YOLO(candidata)
     return None
@@ -302,31 +304,42 @@ def _num2deg(xtile, ytile, zoom):
     lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
     return math.degrees(lat_rad), lon_deg
 
-def _descargar_mosaico_satelite(geom_poly):
+def _descargar_mosaico_satelite_robusto(geom_poly):
     minx, miny, maxx, maxy = geom_poly.bounds
     zoom = 19
     x_min, y_max = _deg2num(miny, minx, zoom)
     x_max, y_min = _deg2num(maxy, maxx, zoom)
-    if (x_max - x_min + 1) * (y_max - y_min + 1) > 81:
+    if (x_max - x_min + 1) * (y_max - y_min + 1) > 144:
         zoom = 18
         x_min, y_max = _deg2num(miny, minx, zoom)
         x_max, y_min = _deg2num(maxy, maxx, zoom)
 
     cols, rows = x_max - x_min + 1, y_max - y_min + 1
     lienzo = Image.new("RGB", (cols * 256, rows * 256))
-    host_g = "mt1." + "google.com"
-    for ix, tx in enumerate(range(x_min, x_max + 1)):
-        for iy, ty in enumerate(range(y_min, y_max + 1)):
+    servidores = ["google.com", "google.com", "google.com", "google.com"]
+
+    tareas = [(ix, iy, tx, ty) for ix, tx in enumerate(range(x_min, x_max + 1)) for iy, ty in enumerate(range(y_min, y_max + 1))]
+
+    def bajar_tile(item):
+        ix, iy, tx, ty = item
+        for intento in range(3):
+            srv = servidores[(tx + ty + intento) % 4]
             try:
                 r = requests.get(
-                    f"https://{host_g}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}",
+                    f"https://{srv}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}",
                     headers={"User-Agent": "Mozilla/5.0"},
-                    timeout=6,
+                    timeout=8,
                 )
                 if r.status_code == 200:
-                    lienzo.paste(Image.open(BytesIO(r.content)).convert("RGB"), (ix * 256, iy * 256))
+                    return ix, iy, Image.open(BytesIO(r.content)).convert("RGB")
             except Exception:
-                pass
+                continue
+        return ix, iy, None
+
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        for ix, iy, tile_img in ex.map(bajar_tile, tareas):
+            if tile_img is not None:
+                lienzo.paste(tile_img, (ix * 256, iy * 256))
 
     lat_n, lon_w = _num2deg(x_min, y_min, zoom)
     lat_s, lon_e = _num2deg(x_max + 1, y_max + 1, zoom)
@@ -337,7 +350,7 @@ def calcular_gli_en_arr(arr_rgb, px, py, radio_px=6):
     x0, x1 = max(0, int(px - radio_px)), min(w, int(px + radio_px))
     y0, y1 = max(0, int(py - radio_px)), min(h, int(py + radio_px))
     patch = arr_rgb[y0:y1, x0:x1].astype(np.float32)
-    if patch.size == 0:
+    if patch.size == 0 or np.mean(patch) < 5.0:
         return 0.0, "Sin Dato"
     R, G, B = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
     denom = 2.0 * G + R + B
@@ -346,97 +359,110 @@ def calcular_gli_en_arr(arr_rgb, px, py, radio_px=6):
     cat = "Vigor Alto" if score > 0.12 else ("Vigor Medio" if score > 0.05 else "Alerta Baja")
     return score, cat
 
-# --- DETECCIÓN CON TU MODELO YOLOV8 (best.pt) + MALLA + VIGOR GLI ---
-def conteo_yolo_con_fallas(geom_poly, lote_nombre, modelo_yolo, dist_m=9.0, angulo_deg=11.5, conf_yolo=0.35, ancla_latlon=None):
-    lienzo, (lon_w, lat_s, lon_e, lat_n), zoom = _descargar_mosaico_satelite(geom_poly)
-    arr = np.asarray(lienzo, dtype=np.uint8)
+# --- AUDITORÍA DE YOLOV8 ENCIMA DE LOS PUNTOS EXACTOS DE LA MALLA ---
+def auditar_malla_con_yolov8(nodos_malla, geom_poly, modelo_yolo, dist_m=9.0, conf_yolo=0.20, ruta_tif=None):
+    if not nodos_malla:
+        return []
+
+    pts_ia_utm = []
+    arr = None
+    transform_tif = None
+    crs_tif = None
+    bounds_wgs = None
+    m_px = 0.3
+
+    if ruta_tif and os.path.exists(ruta_tif):
+        with rasterio.open(ruta_tif) as src:
+            arr = np.moveaxis(src.read([1, 2, 3]), 0, -1).astype(np.uint8)
+            transform_tif = src.transform
+            crs_tif = src.crs if src.crs is not None else "EPSG:2202"
+            m_px = float(abs(src.res[0]))
+    else:
+        lienzo, bounds_wgs, zoom = _descargar_mosaico_satelite_robusto(geom_poly)
+        arr = np.asarray(lienzo, dtype=np.uint8)
+        lon_w, lat_s, lon_e, lat_n = bounds_wgs
+        m_px = (156543.03392 * math.cos(math.radians((lat_n + lat_s) / 2.0))) / (2 ** zoom)
+
     alto, ancho, _ = arr.shape
-    m_px = (156543.03392 * math.cos(math.radians((lat_n + lat_s) / 2.0))) / (2 ** zoom)
     radio_gli_px = max(3, int(round(4.2 / m_px)))
 
-    pts_ia = []
+    # 1. Detectar todas las copas con YOLOv8 (imgsz=1280 para captar copas pequeñas de satélite)
+    pts_detectados = []
     if modelo_yolo is not None:
         tile_size = 640
-        overlap = 64
+        overlap = 96
         for y in range(0, alto, tile_size - overlap):
             for x in range(0, ancho, tile_size - overlap):
                 w = min(tile_size, ancho - x)
                 h = min(tile_size, alto - y)
-                if w < 100 or h < 100:
+                if w < 80 or h < 80:
                     continue
                 recorte = arr[y:y+h, x:x+w]
-                preds = modelo_yolo.predict(recorte, conf=conf_yolo, verbose=False)[0]
+                if np.mean(recorte) < 5.0:
+                    continue
+                preds = modelo_yolo.predict(recorte, conf=conf_yolo, imgsz=1280, verbose=False)[0]
                 for box in preds.boxes:
                     cx_l, cy_l, _, _ = box.xywh[0].cpu().numpy()
                     px_g = x + float(cx_l)
                     py_g = y + float(cy_l)
-                    lon = lon_w + (px_g / ancho) * (lon_e - lon_w)
-                    lat = lat_n - (py_g / alto) * (lat_n - lat_s)
-                    pt = Point(lon, lat)
-                    if geom_poly.contains(pt):
-                        pts_ia.append(pt)
+                    if transform_tif is not None:
+                        cx_geo, cy_geo = rasterio.transform.xy(transform_tif, py_g, px_g)
+                        pts_detectados.append(Point(cx_geo, cy_geo))
+                    else:
+                        lon_w, lat_s, lon_e, lat_n = bounds_wgs
+                        lon = lon_w + (px_g / ancho) * (lon_e - lon_w)
+                        lat = lat_n - (py_g / alto) * (lat_n - lat_s)
+                        pts_detectados.append(Point(lon, lat))
+
+        if pts_detectados:
+            crs_origen = crs_tif if transform_tif is not None else "EPSG:4326"
+            gdf_det = gpd.GeoDataFrame(geometry=pts_detectados, crs=crs_origen).to_crs(epsg=2202)
+            pts_ia_utm = np.array([(g.x, g.y) for g in gdf_det.geometry])
     else:
-        arr_f = arr.astype(np.float32) / 255.0
-        exg = 2.0 * arr_f[:, :, 1] - arr_f[:, :, 0] - arr_f[:, :, 2]
-        lum = 0.299 * arr_f[:, :, 0] + 0.587 * arr_f[:, :, 1] + 0.114 * arr_f[:, :, 2]
-        score = 0.65 * exg + 0.35 * lum
-        resp_dog = gaussian(score, sigma=max(1.2, (dist_m * 0.22) / m_px)) - 0.5 * gaussian(
-            score, sigma=max(3.5, (dist_m * 0.55) / m_px)
-        )
-        v_min, v_max = float(np.percentile(resp_dog, 10)), float(np.percentile(resp_dog, 99))
-        umbral = v_min + (1.0 - conf_yolo) * 0.45 * (v_max - v_min)
-        picos = peak_local_max(resp_dog, min_distance=max(4, int(round((dist_m * 0.7) / m_px))), threshold_abs=umbral)
-        for py, px in picos:
-            lon = lon_w + (px / ancho) * (lon_e - lon_w)
-            lat = lat_n - (py / alto) * (lat_n - lat_s)
-            if geom_poly.contains(Point(lon, lat)):
-                pts_ia.append(Point(lon, lat))
+        pts_ia_utm = np.empty((0, 2))
 
-    nodos = generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m, angulo_deg, ancla_latlon)
-    if not nodos:
-        return []
-
+    # 2. Auditar CADA punto fijo de tu malla (SIN mover su coordenada calibrada)
     gdf_nodos = gpd.GeoDataFrame(
-        geometry=[Point(n["lon"], n["lat"]) for n in nodos], crs="EPSG:4326"
+        geometry=[Point(n["lon"], n["lat"]) for n in nodos_malla], crs="EPSG:4326"
     ).to_crs(epsg=2202)
 
-    if pts_ia:
-        gdf_ia = gpd.GeoDataFrame(geometry=pts_ia, crs="EPSG:4326").to_crs(epsg=2202)
-        coords_ia = np.array([(g.x, g.y) for g in gdf_ia.geometry])
-    else:
-        coords_ia = np.empty((0, 2))
+    if transform_tif is not None:
+        gdf_nodos_tif = gdf_nodos.to_crs(crs_tif)
 
-    radio_match = dist_m * 0.55
-    etiqueta_origen = "YOLOv8" if modelo_yolo is not None else "IA DoG"
+    radio_auditoria = dist_m * 0.48  # Radio de búsqueda alrededor del centro del nodo (~4.2m)
 
     for idx, row_n in gdf_nodos.iterrows():
-        lat_act, lon_act = nodos[idx]["lat"], nodos[idx]["lon"]
-        if len(coords_ia) > 0:
-            dists = np.hypot(coords_ia[:, 0] - row_n.geometry.x, coords_ia[:, 1] - row_n.geometry.y)
-            idx_min = int(np.argmin(dists))
-            if dists[idx_min] <= radio_match:
-                pt_regven = gdf_ia.geometry.iloc[idx_min]
-                pt_wgs = gpd.GeoSeries([pt_regven], crs="EPSG:2202").to_crs(epsg=4326).iloc[0]
-                lat_act, lon_act = float(pt_wgs.y), float(pt_wgs.x)
-                nodos[idx]["lat"] = round(lat_act, 7)
-                nodos[idx]["lon"] = round(lon_act, 7)
-                nodos[idx]["este_x"] = round(float(pt_regven.x), 3)
-                nodos[idx]["norte_y"] = round(float(pt_regven.y), 3)
-                nodos[idx]["estado"] = "Sana"
-                nodos[idx]["origen"] = etiqueta_origen
-            else:
-                nodos[idx]["estado"] = "Falla"
-                nodos[idx]["origen"] = f"Falla ({etiqueta_origen})"
+        # Verificar si la imagen tiene datos válidos en este punto
+        if transform_tif is not None:
+            pt_t = gdf_nodos_tif.geometry.iloc[idx]
+            py_n, px_n = rasterio.transform.rowcol(transform_tif, pt_t.x, pt_t.y)
         else:
-            nodos[idx]["estado"] = "Falla"
+            lon_w, lat_s, lon_e, lat_n = bounds_wgs
+            px_n = int(((nodos_malla[idx]["lon"] - lon_w) / (lon_e - lon_w)) * ancho)
+            py_n = int(((lat_n - nodos_malla[idx]["lat"]) / (lat_n - lat_s)) * alto)
 
-        px_n = int(((lon_act - lon_w) / (lon_e - lon_w)) * ancho)
-        py_n = int(((lat_n - lat_act) / (lat_n - lat_s)) * alto)
         gli_val, vigor_cat = calcular_gli_en_arr(arr, px_n, py_n, radio_gli_px)
-        nodos[idx]["indice_gli"] = gli_val
-        nodos[idx]["vigor_rgb"] = vigor_cat
+        nodos_malla[idx]["indice_gli"] = gli_val
+        nodos_malla[idx]["vigor_rgb"] = vigor_cat
 
-    return nodos
+        # Si el usuario ya marcó manualmente Resiembra, respetarla
+        if nodos_malla[idx]["estado"] == "Resiembra":
+            continue
+
+        if len(pts_ia_utm) > 0:
+            dists = np.hypot(pts_ia_utm[:, 0] - row_n.geometry.x, pts_ia_utm[:, 1] - row_n.geometry.y)
+            min_dist = float(np.min(dists))
+            if min_dist <= radio_auditoria:
+                nodos_malla[idx]["estado"] = "Sana"
+                nodos_malla[idx]["origen"] = "Malla + YOLOv8"
+            else:
+                nodos_malla[idx]["estado"] = "Falla"
+                nodos_malla[idx]["origen"] = "Falla (YOLOv8)"
+        else:
+            nodos_malla[idx]["estado"] = "Falla"
+            nodos_malla[idx]["origen"] = "Falla (YOLOv8)"
+
+    return nodos_malla
 
 def construir_segmentos_malla(palmas_lista, max_m=12.5):
     if len(palmas_lista) < 3:
@@ -474,6 +500,7 @@ if "init_ok" not in st.session_state:
     st.session_state.dist_calibrada = 9.0
     st.session_state.ang_calibrado = 11.5
     st.session_state.ruta_pt_subido = None
+    st.session_state.ruta_tif_subido = None
     st.session_state.init_ok = True
 
 # --- INTERFAZ PRINCIPAL (2 COLUMNAS: CONTROLES + VISOR) ---
@@ -482,22 +509,22 @@ col_panel, col_mapa = st.columns([1.15, 2.85])
 with col_panel:
     st.markdown("### 🧪 AgroPalma PRUEBA · YOLOv8")
 
-    modelo_yolo = cargar_modelo_yolo(st.session_state.ruta_pt_subido or "best.pt")
+    modelo_yolo = cargar_modelo_yolo(st.session_state.ruta_pt_subido or "detector_palmas.pt")
 
-    with st.expander("🧠 Modelo IA (.pt) y Archivos del Lote", expanded=not bool(st.session_state.lotes_kml)):
+    with st.expander("🧠 Archivos del Lote, Modelo (.pt) y Ortomosaico (.tif)", expanded=not bool(st.session_state.lotes_kml)):
         if modelo_yolo is not None:
-            st.success("✅ Modelo YOLOv8 (`best.pt`) activo y listo.")
+            st.success("✅ Modelo YOLOv8 (`detector_palmas.pt`) activo.")
         else:
-            st.warning("⚠️ Sube `best.pt` aquí o guárdalo en la raíz de tu GitHub.")
+            st.warning("⚠️ Sube `detector_palmas.pt` aquí si no está en el repo.")
             up_pt = st.file_uploader("Cargar pesos entrenados (.pt)", type=["pt"], key="up_pt")
             if up_pt:
-                tmp_pt = os.path.join(tempfile.gettempdir(), "best_agropalma.pt")
+                tmp_pt = os.path.join(tempfile.gettempdir(), "detector_palmas_tmp.pt")
                 with open(tmp_pt, "wb") as f:
                     f.write(up_pt.getvalue())
                 st.session_state.ruta_pt_subido = tmp_pt
                 st.rerun()
 
-        up_poly = st.file_uploader("Polígono del lote (.kml / .geojson)", type=["kml", "geojson", "json"], key="up_poly")
+        up_poly = st.file_uploader("1. Polígono del lote (.kml / .geojson)", type=["kml", "geojson", "json"], key="up_poly")
         if up_poly and st.button("📥 Cargar Polígono", type="primary", use_container_width=True):
             txt = up_poly.getvalue().decode("utf-8", errors="ignore")
             nom_base = os.path.splitext(up_poly.name)[0]
@@ -515,7 +542,15 @@ with col_panel:
             else:
                 st.error("No se encontraron polígonos válidos.")
 
-        up_pts = st.file_uploader("Importar puntos de QGIS (.geojson)", type=["geojson", "json"], key="up_pts")
+        up_tif = st.file_uploader("2. Ortomosaico / Satélite QGIS (.tif) [Opcional]", type=["tif", "tiff"], key="up_tif")
+        if up_tif:
+            tmp_tif = os.path.join(tempfile.gettempdir(), up_tif.name)
+            with open(tmp_tif, "wb") as f:
+                f.write(up_tif.getvalue())
+            st.session_state.ruta_tif_subido = tmp_tif
+            st.info(f"🛰️ Imagen lista: `{up_tif.name}`")
+
+        up_pts = st.file_uploader("3. Importar puntos de QGIS (.geojson)", type=["geojson", "json"], key="up_pts")
         if up_pts and st.button("📥 Importar Puntos QGIS", use_container_width=True):
             gdf_q = gpd.read_file(BytesIO(up_pts.getvalue()))
             if gdf_q.crs is None:
@@ -580,10 +615,10 @@ with col_panel:
         unsafe_allow_html=True,
     )
 
-    tab_gen, tab_edit, tab_exp = st.tabs(["🤖 YOLOv8 & Malla", "✏️ Editar", "📤 Exportar"])
+    tab_gen, tab_edit, tab_exp = st.tabs(["🤖 Malla & YOLOv8", "✏️ Editar", "📤 Exportar"])
 
     with tab_gen:
-        st.markdown(f"**🎯 Puntos Ancla de Esquina ({len(st.session_state.anclas_4)}/4)**")
+        st.markdown(f"**🎯 Paso 1: Calibrar Malla con 4 Anclas ({len(st.session_state.anclas_4)}/4)**")
         if st.session_state.nuevo_punto is not None and len(st.session_state.anclas_4) < 4:
             if st.button(f"➕ Fijar Cogollo Ancla #{len(st.session_state.anclas_4) + 1}", use_container_width=True):
                 st.session_state.anclas_4.append(tuple(st.session_state.nuevo_punto))
@@ -614,7 +649,7 @@ with col_panel:
         st.divider()
         dist_m = st.slider("Distancia entre palmas (m):", 7.5, 10.5, float(st.session_state.dist_calibrada), 0.05)
         ang_m = st.slider("Ángulo de rotación (°):", -45.0, 45.0, float(st.session_state.ang_calibrado), 0.1)
-        conf_yolo = st.slider("Confianza mínima YOLOv8:", 0.15, 0.85, 0.35, 0.05)
+        conf_yolo = st.slider("Sensibilidad YOLOv8 (confianza mín.):", 0.10, 0.75, 0.20, 0.05)
 
         ancla_activa = (
             st.session_state.anclas_4[0]
@@ -622,17 +657,22 @@ with col_panel:
             else ((palmas_lote[0]["lat"], palmas_lote[0]["lon"]) if palmas_lote else None)
         )
 
+        st.markdown("**🤖 Paso 2: Auditar los puntos de la malla**")
         c_b1, c_b2 = st.columns(2)
         with c_b1:
-            if st.button("🚀 Conteo YOLOv8 + Vigor", type="primary", use_container_width=True):
+            if st.button("🔍 Auditar Malla con YOLOv8", type="primary", use_container_width=True):
                 if lote_act in st.session_state.lotes_kml:
                     geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
-                    with st.spinner("Ejecutando YOLOv8 (best.pt) y calculando vigor GLI..."):
-                        res = conteo_yolo_con_fallas(geom_p, lote_act, modelo_yolo, dist_m, ang_m, conf_yolo, ancla_activa)
-                        st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
+                    # Si aún no hay malla en pantalla, la genera primero con los parámetros actuales
+                    base_malla = palmas_lote if palmas_lote else generar_malla_tresbolillo(geom_p, lote_act, dist_m, ang_m, ancla_activa)
+                    with st.spinner("Auditando cada punto exacto de la malla con YOLOv8 + GLI..."):
+                        res_auditado = auditar_malla_con_yolov8(
+                            base_malla, geom_p, modelo_yolo, dist_m, conf_yolo, st.session_state.ruta_tif_subido
+                        )
+                        st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res_auditado
                         st.rerun()
         with c_b2:
-            if st.button("📐 Solo Malla Vacía", use_container_width=True):
+            if st.button("📐 Regenerar Malla Limpia", use_container_width=True):
                 if lote_act in st.session_state.lotes_kml:
                     geom_p = gpd.read_file(st.session_state.lotes_kml[lote_act]["geojson"]).geometry.iloc[0]
                     res = generar_malla_tresbolillo(geom_p, lote_act, dist_m, ang_m, ancla_activa)
@@ -640,7 +680,7 @@ with col_panel:
                     st.rerun()
 
         st.divider()
-        modo_color = st.radio("Colorear puntos por:", ["Estado Sanitario (Sana/Falla)", "Vigor RGB (Índice GLI)"], horizontal=True)
+        modo_color = st.radio("Colorear puntos por:", ["Auditoría YOLOv8 (Sana/Falla)", "Vigor RGB (Índice GLI)"], horizontal=True)
         ver_nodos = st.toggle("🟢 Mostrar puntos encima de los cogollos", value=True)
         solo_fallas = st.toggle("🔴 Ver SOLO fallas ('malas') en mapa", value=False)
         ver_malla = st.toggle("🕸️ Mostrar líneas de malla triangular", value=True)
