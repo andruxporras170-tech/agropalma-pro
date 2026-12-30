@@ -33,90 +33,50 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# --- LOGO OFICIAL COMO FONDO MARCA DE AGUA EN TODOS LOS TABLEROS ---
-def obtener_ruta_logo():
-    for nombre in ["logo.jpeg", "logo.jpg", "logo_agropalma.png", "logo.png"]:
-        if os.path.exists(nombre):
-            return nombre
-    return None
-
-def obtener_logo_base64():
-    ruta = obtener_ruta_logo()
-    if ruta:
-        with open(ruta, "rb") as f:
-            return base64.b64encode(f.read()).decode("utf-8")
-    return ""
-
-_logo_b64 = obtener_logo_base64()
-_fondo_css = (
-    f"""
-    background-image: linear-gradient(rgba(236, 240, 245, 0.88), rgba(236, 240, 245, 0.88)),
-                      url("data:image/jpeg;base64,{_logo_b64}") !important;
-    background-repeat: no-repeat !important;
-    background-position: center center !important;
-    background-size: 480px auto !important;
-    background-attachment: fixed !important;
-    """
-    if _logo_b64
-    else "background-color: #ecf0f5 !important;"
-)
-
-_fondo_tablero_css = (
-    f"""
-    background-color: #ffffff !important;
-    background-image: linear-gradient(rgba(255, 255, 255, 0.87), rgba(255, 255, 255, 0.87)),
-                      url("data:image/jpeg;base64,{_logo_b64}") !important;
-    background-repeat: no-repeat !important;
-    background-position: center center !important;
-    background-size: 200px auto !important;
-    """
-    if _logo_b64
-    else "background-color: #ffffff !important;"
-)
-
+# --- ESTILO VISUAL QGIS DESKTOP (TEMA CLARO LIMPIO, SIN FONDO QUE TAPE EL MAPA) ---
 st.markdown(
-    f"""
+    """
     <style>
-    html, body, .stApp, [data-testid="stAppViewContainer"] {{
-        {_fondo_css}
+    html, body, .stApp, [data-testid="stAppViewContainer"] {
+        background-color: #f0f0f0 !important;
         color: #111827 !important;
         font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
         font-size: 11.5px;
-    }}
-    header[data-testid="stHeader"] {{ background: transparent !important; height: 0px; }}
-    .block-container {{ padding: 0.25rem 0.5rem 0.2rem 0.5rem; max-width: 100%; }}
+    }
+    header[data-testid="stHeader"] { background: transparent !important; height: 0px; }
+    .block-container { padding: 0.25rem 0.5rem 0.2rem 0.5rem; max-width: 100%; }
 
     /* Cursor de cruz milimétrica QGIS sobre el mapa */
-    .folium-map, .leaflet-container, .leaflet-grab {{
+    .folium-map, .leaflet-container, .leaflet-grab {
         cursor: crosshair !important;
-    }}
+    }
 
     /* Forzar contraste legible en todos los textos, sliders y etiquetas */
     label, label p, .stMarkdown p, [data-testid="stWidgetLabel"] p,
-    [data-testid="stSlider"] label, [data-testid="stCheckbox"] label p {{
+    [data-testid="stSlider"] label, [data-testid="stCheckbox"] label p {
         color: #111827 !important;
         font-weight: 600 !important;
         font-size: 11.5px !important;
-    }}
+    }
 
-    [data-testid="stFileUploader"] section {{
-        background-color: rgba(255, 255, 255, 0.95) !important;
+    [data-testid="stFileUploader"] section {
+        background-color: #ffffff !important;
         border: 1px dashed #9ca3af !important;
         color: #1f2937 !important;
         padding: 4px !important;
-    }}
+    }
     div[data-baseweb="select"] > div,
-    div[data-baseweb="input"] > div {{
+    div[data-baseweb="input"] > div {
         background-color: #ffffff !important;
         color: #111827 !important;
         border: 1px solid #bdbdbd !important;
         border-radius: 3px !important;
         min-height: 28px !important;
-    }}
+    }
 
     /* Botones y desplegables superiores estilo escritorio QGIS */
     div.stButton > button[kind="secondary"],
-    div[data-testid="stPopover"] > button {{
+    div[data-testid="stPopover"] > button {
         background-color: #ffffff !important;
         color: #111827 !important;
         border: 1px solid #b8c0cc !important;
@@ -125,18 +85,19 @@ st.markdown(
         font-size: 11.5px !important;
         font-weight: 700 !important;
         min-height: 28px !important;
-    }}
-    div[data-testid="stPopover"] > button p {{
+    }
+    div[data-testid="stPopover"] > button p,
+    div.stButton > button[kind="secondary"] p {
         color: #111827 !important;
         font-weight: 700 !important;
-    }}
+    }
     div.stButton > button[kind="secondary"]:hover,
-    div[data-testid="stPopover"] > button:hover {{
+    div[data-testid="stPopover"] > button:hover {
         background-color: #e2ecf8 !important;
         border: 1px solid #2b7de9 !important;
         color: #0b4f8a !important;
-    }}
-    div.stButton > button[kind="primary"] {{
+    }
+    div.stButton > button[kind="primary"] {
         background-color: #0d6efd !important;
         color: #ffffff !important;
         border: 1px solid #0a58ca !important;
@@ -145,48 +106,48 @@ st.markdown(
         font-size: 11.5px !important;
         font-weight: 700 !important;
         min-height: 28px !important;
-    }}
-    div.stButton > button[kind="primary"] p {{
+    }
+    div.stButton > button[kind="primary"] p {
         color: #ffffff !important;
-    }}
+    }
 
-    /* Expanders laterales con marca de agua completa y sin bordes negros */
+    /* Expanders laterales estilo Dock QGIS */
     div[data-testid="stExpander"],
     div[data-testid="stExpander"] > details,
-    div[data-testid="stExpanderDetails"] {{
-        {_fondo_tablero_css}
+    div[data-testid="stExpanderDetails"] {
+        background-color: #ffffff !important;
         border-color: #bcbcbc !important;
         border-radius: 2px !important;
         margin-bottom: 4px !important;
-    }}
-    div[data-testid="stExpander"] summary {{
+    }
+    div[data-testid="stExpander"] summary {
         background: linear-gradient(180deg, #e8e8e8 0%, #dcdcdc 100%) !important;
         padding: 3px 8px !important;
         font-weight: 700 !important;
         color: #111827 !important;
-    }}
-    div[data-testid="stExpander"] summary p {{
+    }
+    div[data-testid="stExpander"] summary p {
         color: #111827 !important;
         font-weight: 700 !important;
-    }}
+    }
 
-    /* Tabla de Estadísticas transparente para dejar ver el logo detrás */
-    .qgis-stats-table {{
+    /* Tabla de Estadísticas estilo QGIS */
+    .qgis-stats-table {
         width: 100%;
         border-collapse: collapse;
         font-size: 11px;
-        background: transparent;
-    }}
-    .qgis-stats-table td {{
-        background-color: rgba(255, 255, 255, 0.72);
+        background: #ffffff;
+    }
+    .qgis-stats-table td {
+        background-color: #ffffff;
         border: 1px solid #d4d4d4;
         padding: 2px 5px;
         color: #111827;
-    }}
+    }
 
     /* Barra de estado inferior QGIS */
-    .qgis-statusbar {{
-        background-color: rgba(240, 240, 240, 0.95);
+    .qgis-statusbar {
+        background-color: #f0f0f0;
         border: 1px solid #c4c4c4;
         padding: 3px 10px;
         margin-top: 2px;
@@ -195,26 +156,33 @@ st.markdown(
         align-items: center;
         font-size: 11px;
         color: #111827;
-    }}
-    .qgis-status-box {{
+    }
+    .qgis-status-box {
         background-color: #ffffff;
         border: 1px solid #b8b8b8;
         padding: 1px 6px;
         font-family: 'Consolas', monospace;
         font-size: 11px;
         color: #111827;
-    }}
-    .qgis-epsg-badge {{
+    }
+    .qgis-epsg-badge {
         background-color: #e4eef8;
         border: 1px solid #8eb4d9;
         padding: 1px 6px;
         font-weight: 700;
         color: #0b4f8a;
-    }}
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+# --- LOGO OFICIAL EN ENCABEZADO Y PDF ---
+def obtener_ruta_logo():
+    for nombre in ["logo.jpeg", "logo.jpg", "logo_agropalma.png", "logo.png"]:
+        if os.path.exists(nombre):
+            return nombre
+    return None
 
 # --- SINCRONIZACIÓN CON GITHUB ---
 GH_TOKEN = st.secrets.get("GITHUB_TOKEN", "").strip()
