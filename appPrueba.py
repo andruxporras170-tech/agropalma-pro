@@ -1528,20 +1528,146 @@ with col_docks:
 # 6. LIENZO CENTRAL DEL MAPA SATELITAL (EPSG:2202)
 # ==============================================================================
 with col_canvas:
-    if lote_act in st.session_state.lotes_kml:
-        centro = [st.session_state.lotes_kml[lote_act]["lat"], st.session_state.lotes_kml[lote_act]["lon"]]
+    if lote_act in st.session_state.lotes_kml and st.session_state.lotes_kml[lote_act].get("lat"):
+        centro = [float(st.session_state.lotes_kml[lote_act]["lat"]), float(st.session_state.lotes_kml[lote_act]["lon"])]
     elif palmas_lote:
-        centro = [palmas_lote[0]["lat"], palmas_lote[0]["lon"]]
+        centro = [float(palmas_lote[0]["lat"]), float(palmas_lote[0]["lon"])]
     else:
         centro = [8.9115, -71.6512]
 
     utm_x_ref = info_lote.get("utm_x", 237011.0)
     utm_y_ref = info_lote.get("utm_y", 994445.0)
 
-    m = folium.Map(location=centro, zoom_start=18, max_zoom=21, tiles=None)
+    m = folium.Map(location=centro, zoom_start=17, max_zoom=21, tiles=None)
     base_sel = st.session_state.get("radio_mapa_base", "🛰️ Satélite")
     if "Callejero" in base_sel:
         folium.TileLayer("OpenStreetMap", attr="OpenStreetMap").add_to(m)
     elif "Oscuro" in base_sel:
-     folium.TileLayer("CartoDB dark_matter", attr="CartoDB Dark").add_to(m)
+        folium.TileLayer("CartoDB dark_matter", attr="CartoDB Dark").add_to(m)
+    else:
+        host_sat = "mt1." + "google.com"
+        folium.TileLayer(
+            tiles=f"https://{host_sat}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
+            attr="Google Satellite",
+            max_zoom=21,
+            max_native_zoom=18,
+        ).add_to(m)
 
+    LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
+
+    colores_capa = {
+        "NDVI · Vigor General": ("#22c55e", 0.24),
+        "NDRE · Clorofila / Borde Rojo": ("#84cc16", 0.24),
+        "NDWI · Humedad Foliar": ("#0ea5e9", 0.26),
+        "Clre / MCARI · Estrés Nutricional": ("#eab308", 0.24),
+    }
+    capa_vis = st.session_state.get("capa_activa_visor", "NDVI · Vigor General")
+    fill_hex, fill_op = colores_capa.get(capa_vis, ("#ff1e1e", 0.03))
+    if not st.session_state.get("tog_vigor_sat", True):
+        fill_hex, fill_op = "#ff1e1e", 0.03
+
+    if ver_poligonos and st.session_state.lotes_kml:
+        lotes_a_dibujar = st.session_state.lotes_kml.items() if mostrar_todos_lotes else [(lote_act, info_lote)]
+        for nom_l, datos_l in lotes_a_dibujar:
+            if not datos_l or not datos_l.get("geojson"):
+                continue
+            es_activo = (nom_l == lote_act)
+            geo_layer = folium.GeoJson(
+                datos_l["geojson"],
+                interactive=False,
+                style_function=lambda _, act=es_activo, fc=fill_hex, fo=fill_op: {
+                    "color": "#ff1e1e" if act else "#b91c1c",
+                    "weight": 2.6 if act else 1.5,
+                    "fillColor": fc if act else "#ff1e1e",
+                    "fillOpacity": fo if act else 0.0,
+                },
+            ).add_to(m)
+            if es_activo and not st.session_state.anclas_4 and st.session_state.nuevo_punto is None:
+                try:
+                    bounds = geo_layer.get_bounds()
+                    if bounds and bounds[0] != bounds[1]:
+                        m.fit_bounds(bounds)
+                except Exception:
+                    pass
+
+    if st.session_state.ver_malla and 3 <= len(palmas_lote) <= 2500:
+        for p1, p2, _ in construir_segmentos_malla(palmas_lote, max_m=12.5):
+            folium.PolyLine([p1, p2], color="#38bdf8", weight=1, opacity=0.45, interactive=False).add_to(m)
+
+    if st.session_state.ver_nodos and palmas_lote:
+        for p in palmas_lote:
+            if st.session_state.solo_fallas and p["estado"] != "Falla":
+                continue
+            col_p = {"Sana": "#00e676", "Falla": "#ff1744", "Resiembra": "#facc15"}.get(p["estado"], "#00e676")
+            folium.CircleMarker(
+                location=[p["lat"], p["lon"]],
+                radius=4.5,
+                color="#111111",
+                weight=0.8,
+                fill=True,
+                fill_color=col_p,
+                fill_opacity=0.95,
+                tooltip=f"{p['id']} · {p['estado']}",
+            ).add_to(m)
+            if st.session_state.ver_etiquetas:
+                folium.Marker(
+                    location=[p["lat"], p["lon"]],
+                    icon=folium.DivIcon(
+                        html=f"<div style='font-size:9px; color:#fff; text-shadow:1px 1px 2px #000;'>{p['id']}</div>"
+                    ),
+                ).add_to(m)
+
+    for idx_a, (alat, alon) in enumerate(st.session_state.anclas_4, start=1):
+        folium.CircleMarker(
+            location=[alat, alon],
+            radius=7,
+            color="#7c3aed",
+            weight=2.5,
+            fill=True,
+            fill_color="#ffffff",
+            fill_opacity=1.0,
+            tooltip=f"Ancla #{idx_a}",
+        ).add_to(m)
+
+    if st.session_state.nuevo_punto is not None:
+        nlat, nlon = st.session_state.nuevo_punto
+        folium.CircleMarker(location=[nlat, nlon], radius=11, color="#facc15", weight=2, fill=False, interactive=False).add_to(m)
+        folium.CircleMarker(
+            location=[nlat, nlon],
+            radius=2.5,
+            color="#ff1744",
+            weight=2,
+            fill=True,
+            fill_color="#ff1744",
+            fill_opacity=1.0,
+            tooltip="Punto seleccionado",
+        ).add_to(m)
+
+    key_mapa = f"qgis_map_{lote_act}_{base_sel}"
+    res_mapa = st_folium(m, height=580, width=None, use_container_width=True, key=key_mapa)
+
+    if res_mapa and res_mapa.get("last_clicked"):
+        clic = res_mapa["last_clicked"]
+        coord_clic = (clic["lat"], clic["lng"])
+        if coord_clic != st.session_state.ultimo_clic:
+            st.session_state.ultimo_clic = coord_clic
+            if len(st.session_state.anclas_4) < 4 and len(palmas_lote) == 0:
+                st.session_state.nuevo_punto = coord_clic
+                st.session_state.idx_seleccionado = None
+            else:
+                mejor_idx = None
+                mejor_dist = 0.000032
+                for i, p in enumerate(st.session_state.palmas):
+                    if p["lote"] != lote_act:
+                        continue
+                    d_deg = math.hypot(p["lat"] - coord_clic[0], p["lon"] - coord_clic[1])
+                    if d_deg < mejor_dist:
+                        mejor_dist = d_deg
+                        mejor_idx = i
+                if mejor_idx is not None:
+                    st.session_state.idx_seleccionado = mejor_idx
+                    st.session_state.nuevo_punto = None
+                else:
+                    st.session_state.nuevo_punto = coord_clic
+                    st.session_state.idx_seleccionado = None
+            st.rerun()
