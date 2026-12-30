@@ -1543,4 +1543,5 @@ with col_canvas:
     if "Callejero" in base_sel:
         folium.TileLayer("OpenStreetMap", attr="OpenStreetMap").add_to(m)
     elif "Oscuro" in base_sel:
-        folium.TileLayer("CartoDB dark_matter", attr="Carto
+     folium.TileLayer("CartoDB dark_matter", attr="CartoDB Dark").add_to(m)
+
