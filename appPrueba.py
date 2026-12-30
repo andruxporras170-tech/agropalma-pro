@@ -33,7 +33,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# --- ESTILO VISUAL QGIS DESKTOP (TEMA CLARO LIMPIO, SIN FONDO QUE TAPE EL MAPA) ---
+# --- ESTILO VISUAL QGIS DESKTOP (TEMA CLARO LIMPIO Y NÍTIDO) ---
 st.markdown(
     """
     <style>
@@ -51,7 +51,7 @@ st.markdown(
         cursor: crosshair !important;
     }
 
-    /* Forzar contraste legible en todos los textos, sliders y etiquetas */
+    /* Contraste nítido en etiquetas, sliders y checkboxes */
     label, label p, .stMarkdown p, [data-testid="stWidgetLabel"] p,
     [data-testid="stSlider"] label, [data-testid="stCheckbox"] label p {
         color: #111827 !important;
@@ -74,7 +74,7 @@ st.markdown(
         min-height: 28px !important;
     }
 
-    /* Botones y desplegables superiores estilo escritorio QGIS */
+    /* Botones y menús desplegables superiores estilo QGIS */
     div.stButton > button[kind="secondary"],
     div[data-testid="stPopover"] > button {
         background-color: #ffffff !important;
@@ -111,7 +111,7 @@ st.markdown(
         color: #ffffff !important;
     }
 
-    /* Expanders laterales estilo Dock QGIS */
+    /* Paneles laterales acoplables estilo Dock QGIS */
     div[data-testid="stExpander"],
     div[data-testid="stExpander"] > details,
     div[data-testid="stExpanderDetails"] {
@@ -177,7 +177,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- LOGO OFICIAL EN ENCABEZADO Y PDF ---
+# --- LOGO OFICIAL EN ENCABEZADO Y PLANO PDF ---
 def obtener_ruta_logo():
     for nombre in ["logo.jpeg", "logo.jpg", "logo_agropalma.png", "logo.png"]:
         if os.path.exists(nombre):
@@ -759,7 +759,7 @@ with top_logo:
             unsafe_allow_html=True,
         )
 
-# DESPLEGABLE SUPERIOR 1: PROYECTO & EXPORTAR (PDF + GEOJSON + CSV)
+# DESPLEGABLE SUPERIOR 1: PROYECTO & EXPORTAR (GEOJSON QGIS + PDF + CSV)
 with top_m1:
     with st.popover("📁 Proyecto", use_container_width=True):
         if st.button("🆕 Nuevo Proyecto", use_container_width=True):
@@ -793,20 +793,27 @@ with top_m1:
         if palmas_lote:
             df_out = pd.DataFrame(palmas_lote)
             gdf_utm_exp = gpd.GeoDataFrame(
-                df_out, geometry=[Point(xy) for xy in zip(df_out["lon"], df_out["lat"])], crs="EPSG:4326"
+                df_out,
+                geometry=[Point(xy) for xy in zip(df_out["lon"], df_out["lat"])],
+                crs="EPSG:4326",
             ).to_crs(epsg=2202)
             gdf_utm_exp["Este_X"] = gdf_utm_exp.geometry.x.round(3)
             gdf_utm_exp["Norte_Y"] = gdf_utm_exp.geometry.y.round(3)
+
             st.download_button(
-                "🗺️ Exportar GeoJSON (2202)",
-                gdf_utm_exp.to_json().encode("utf-8"),
-                f"{lote_act}_REGVEN_19N.geojson",
+                "🗺️ Descargar GeoJSON para QGIS (EPSG:2202)",
+                data=gdf_utm_exp.to_json().encode("utf-8"),
+                file_name=f"{lote_act}_REGVEN_2202.geojson",
+                mime="application/geo+json",
+                type="primary",
                 use_container_width=True,
             )
+
             st.download_button(
                 "📊 Exportar CSV (Este/Norte)",
-                gdf_utm_exp.drop(columns="geometry").to_csv(index=False).encode("utf-8"),
-                f"{lote_act}_conteo_REGVEN19N.csv",
+                data=gdf_utm_exp.drop(columns="geometry").to_csv(index=False).encode("utf-8"),
+                file_name=f"{lote_act}_conteo_REGVEN19N.csv",
+                mime="text/csv",
                 use_container_width=True,
             )
 
