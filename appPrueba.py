@@ -661,42 +661,121 @@ for flag, val_def in [
     if flag not in st.session_state:
         st.session_state[flag] = val_def
 # ==============================================================================
-# 4. REGISTRO DE MÓDULOS DE NOVEDADES (CONECTADOS A COORDENADAS DEL LOTE)
+# 4. REGISTRO DE MÓDULOS DE NOVEDADES — OPEN-METEO (CC BY 4.0) · DÍAS LOCALES DEL LOTE
 # ==============================================================================
-@st.cache_data(ttl=1800, show_spinner=False)
-def obtener_clima_agronomico_lote(lat, lon):
-    try:
-        url = (
-            f"https://open-meteo.com{lat:.4f}&longitude={lon:.4f}"
-            "&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,"
+@st.cache_data(ttl=900, show_spinner=False)
+def obtener_clima_openmeteo_local(lat, lon):
+    url = "https://api." + "open-meteo.com" + "/v1/forecast"
+    params = {
+        "latitude": round(float(lat), 5),
+        "longitude": round(float(lon), 5),
+        "daily": (
+            "weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,"
             "precipitation_sum,precipitation_probability_max,wind_gusts_10m_max,et0_fao_evapotranspiration"
-            "&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,wind_speed_10m,dew_point_2m"
-            "&past_days=30&forecast_days=7&timezone=auto"
-        )
-        r = requests.get(url, timeout=12)
+        ),
+        "hourly": "temperature_2m,relative_humidity_2m,precipitation_probability,wind_speed_10m,dew_point_2m",
+        "past_days": 30,
+        "forecast_days": 7,
+        "timezone": "auto",  # Días y horas locales exactas del lote
+    }
+    try:
+        r = requests.get(url, params=params, timeout=15)
         if r.status_code == 200:
             return r.json()
     except Exception:
         pass
     return None
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def obtener_historico_openmeteo_local(lat, lon):
+    # Obtener primero la fecha local actual del lote desde Open-Meteo
+    datos_hoy = obtener_clima_openmeteo_local(lat, lon)
+    if datos_hoy and "daily" in datos_hoy and datos_hoy["daily"].get("time"):
+        idx_local = min(30, len(datos_hoy["daily"]["time"]) - 1)
+        fecha_local_str = datos_hoy["daily"]["time"][idx_local]
+        hoy_local = datetime.strptime(fecha_local_str, "%Y-%m-%d")
+    else:
+        hoy_local = datetime.now()
+
+    primer_dia_mes = hoy_local.replace(day=1)
+    fin_cerrado = (primer_dia_mes - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    inicio_anio = f"{hoy_local.year}-01-01"
+
+    url_arch = "https://archive-api." + "open-meteo.com" + "/v1/archive"
+    params_act = {
+        "latitude": round(float(lat), 5),
+        "longitude": round(float(lon), 5),
+        "start_date": inicio_anio,
+        "end_date": fin_cerrado,
+        "daily": "precipitation_sum,et0_fao_evapotranspiration",
+        "timezone": "auto",  # Días locales del lote
+    }
+    params_norm = {
+        "latitude": round(float(lat), 5),
+        "longitude": round(float(lon), 5),
+        "start_date": "2016-01-01",
+        "end_date": "2025-12-31",
+        "daily": "precipitation_sum,et0_fao_evapotranspiration",
+        "timezone": "auto",  # Días locales del lote
+    }
+    try:
+        r1 = requests.get(url_arch, params=params_act, timeout=18)
+        r2 = requests.get(url_arch, params=params_norm, timeout=18)
+        if r1.status_code == 200 and r2.status_code == 200:
+            return r1.json(), r2.json(), fin_cerrado, hoy_local.strftime("%Y-%m-%d")
+    except Exception:
+        pass
+    return None, None, fin_cerrado, hoy_local.strftime("%Y-%m-%d")
+
+def simular_balde_hidrico(lluvias, et0, capacidad_mm=150.0):
+    balde = capacidad_mm * 0.75
+    deficit_total = 0.0
+    dias_bajo_mitad = 0
+    serie_balde = []
+    serie_faltante = []
+
+    for p, e in zip(lluvias, et0):
+        p_val = float(p or 0.0)
+        e_val = float(e or 4.0)
+        balde += p_val - e_val
+        faltante_dia = 0.0
+        if balde > capacidad_mm:
+            balde = capacidad_mm
+        if balde < 0:
+            faltante_dia = abs(balde)
+            deficit_total += faltante_dia
+            balde = 0.0
+        if balde < (capacidad_mm * 0.5):
+            dias_bajo_mitad += 1
+        serie_balde.append(round(balde, 1))
+        serie_faltante.append(round(faltante_dia, 1))
+
+    return (
+        round(sum(x or 0.0 for x in lluvias)),
+        round(sum(x or 4.0 for x in et0)),
+        round(deficit_total),
+        dias_bajo_mitad,
+        serie_balde,
+        serie_faltante,
+    )
+
 def modulo_tablero_clima_lote(lote_act, palmas_lote):
     info_l = st.session_state.lotes_kml.get(lote_act, {})
     lat_c = info_l.get("lat", palmas_lote[0]["lat"] if palmas_lote else 8.9115)
     lon_c = info_l.get("lon", palmas_lote[0]["lon"] if palmas_lote else -71.6512)
 
-    datos = obtener_clima_agronomico_lote(lat_c, lon_c)
+    datos = obtener_clima_openmeteo_local(lat_c, lon_c)
     if not datos or "daily" not in datos:
-        st.warning("⚠️ Sin conexión con el satélite meteorológico en este momento.")
+        st.warning("⚠️ Reintentando conexión con Open-Meteo (CC BY 4.0)...")
         return
 
+    tz_lote = datos.get("timezone", "America/Caracas")
     daily = datos["daily"]
     hourly = datos.get("hourly", {})
     fechas = daily["time"]
     lluvias = daily["precipitation_sum"]
     et0 = daily.get("et0_fao_evapotranspiration", [4.2] * len(fechas))
 
-    # 1. Balance hídrico acumulado últimos 30 días (Precipitación - Evapotranspiración)
     idx_hoy = min(30, len(fechas) - 1)
     lluvia_30d = sum(x or 0.0 for x in lluvias[:idx_hoy])
     et0_30d = sum(x or 4.0 for x in et0[:idx_hoy])
@@ -734,8 +813,6 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
         tmin = int(round(daily["temperature_2m_min"][idx] or 24))
         rafaga = int(round(daily["wind_gusts_10m_max"][idx] or 20))
 
-        # Calcular horas ideales para aplicar (T < 31°C, HR > 55%, Viento < 15 km/h, Prob lluvia < 35%)
-        # y horas de hoja mojada nocturna (HR >= 90% o T - PuntoRocío <= 1.5°C entre 18:00 y 06:00)
         h_ini, h_fin = idx * 24, (idx + 1) * 24
         hrs_aplicar = 0
         hrs_mojada = 0
@@ -753,16 +830,12 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
                 if (hora_dia >= 18 or hora_dia <= 6) and (hr_h >= 90 or (t_h - dp_h) <= 1.5):
                     hrs_mojada += 1
 
-        # Icono y colores dinámicos
         if prob >= 60 or mm >= 2.0:
-            icono = "🌧️"
-            color_prob = "#60a5fa"
+            icono, color_prob = "🌧️", "#60a5fa"
         elif prob >= 25:
-            icono = "🌦️"
-            color_prob = "#cbd5e1"
+            icono, color_prob = "🌦️", "#cbd5e1"
         else:
-            icono = "☁️"
-            color_prob = "#e2e8f0"
+            icono, color_prob = "☁️", "#e2e8f0"
 
         if prob >= 60 and mm >= 1.5:
             dias_lluvia_texto.append(f"{nom_dia.lower()} {dt_obj.day}: {prob} %, {mm:.1f}".replace(".", ",") + " mm")
@@ -779,7 +852,7 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
             bg_app, col_app = "#27273a", "#94a3b8"
 
         columnas_html += f"""
-        <div style="flex:1; min-width:58px; border-radius:8px; padding:5px 3px; text-align:center; {borde_hoy}">
+        <div style="flex:1; min-width:56px; border-radius:8px; padding:5px 2px; text-align:center; {borde_hoy}">
             <div style="font-weight:700; font-size:11px; color:#f8fafc;">{nom_dia}</div>
             <div style="font-size:9.5px; color:#94a3b8; margin-bottom:3px;">{fecha_corta}</div>
             <div style="font-size:15px; margin:2px 0;">{icono}</div>
@@ -805,9 +878,9 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
 
     tablero_html = f"""
     <div style="background:#131221; color:#f8fafc; border-radius:12px; padding:10px; border:1px solid #2e2c48; font-family:'Segoe UI',sans-serif;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <span style="font-weight:700; font-size:13px;">⊞ Tablero Climático · {lote_act}</span>
-            <span style="font-size:10px; color:#94a3b8;">EPS:2202 ({lat_c:.4f}, {lon_c:.4f})</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+            <span style="font-weight:700; font-size:13px;">⊞ Tablero del lote · {lote_act}</span>
+            <span style="font-size:9.5px; color:#94a3b8;">{tz_lote}</span>
         </div>
         <div style="font-size:10.5px; color:#cbd5e1; margin-bottom:6px;">🟡 {alerta_calor}</div>
         <div style="background:#1d1b31; border-radius:7px; padding:6px 10px; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -829,12 +902,111 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
         <div style="background:#1b2538; border:1px solid #2d3f5e; border-radius:6px; padding:5px 8px; margin-top:6px; font-size:10.5px; color:#e0f2fe;">
             {aviso_lluvia}
         </div>
+        <div style="font-size:9px; color:#64748b; margin-top:5px;">
+            Datos: Open-Meteo (CC BY 4.0) · días locales del lote.
+        </div>
     </div>
     """
     st.markdown(tablero_html, unsafe_allow_html=True)
 
+def modulo_balance_anual_normal(lote_act, palmas_lote):
+    info_l = st.session_state.lotes_kml.get(lote_act, {})
+    lat_c = info_l.get("lat", palmas_lote[0]["lat"] if palmas_lote else 8.9115)
+    lon_c = info_l.get("lon", palmas_lote[0]["lon"] if palmas_lote else -71.6512)
+
+    with st.spinner("Sincronizando Open-Meteo (CC BY 4.0) · días locales..."):
+        d_act, d_norm, fecha_corte, fecha_hoy_local = obtener_historico_openmeteo_local(lat_c, lon_c)
+
+    if not d_act or not d_norm or "daily" not in d_act:
+        st.warning("⚠️ No se pudo cargar el archivo histórico de Open-Meteo.")
+        return
+
+    lluvia_act, et0_act, falto_act, dias_mitad_act, serie_b, _ = simular_balde_hidrico(
+        d_act["daily"]["precipitation_sum"], d_act["daily"]["et0_fao_evapotranspiration"]
+    )
+
+    mes_limite = int(fecha_corte.split("-")[1])
+    fechas_n = d_norm["daily"]["time"]
+    lluvias_n = d_norm["daily"]["precipitation_sum"]
+    et0_n = d_norm["daily"]["et0_fao_evapotranspiration"]
+
+    anios_stats = []
+    for yr in range(2016, 2026):
+        idx_yr = [i for i, f in enumerate(fechas_n) if f.startswith(f"{yr}-") and int(f.split("-")[1]) <= mes_limite]
+        if idx_yr:
+            anios_stats.append(
+                simular_balde_hidrico([lluvias_n[i] for i in idx_yr], [et0_n[i] for i in idx_yr])[:4]
+            )
+
+    lluvia_norm = round(float(np.mean([x[0] for x in anios_stats]))) if anios_stats else lluvia_act
+    et0_norm = round(float(np.mean([x[1] for x in anios_stats]))) if anios_stats else et0_act
+    falto_norm = round(float(np.mean([x[2] for x in anios_stats]))) if anios_stats else falto_act
+    dias_norm = round(float(np.mean([x[3] for x in anios_stats]))) if anios_stats else dias_mitad_act
+
+    pct_lluvia = int(round(((lluvia_act - lluvia_norm) / max(1, lluvia_norm)) * 100))
+    signo_pct = "+" if pct_lluvia > 0 else ""
+    comparacion_falto = "Más que lo normal" if falto_act > falto_norm else "Menos que lo normal"
+    icono_alerta = "⚠️" if falto_act > falto_norm else "✅"
+
+    def fmt_num(n):
+        return f"{int(n):,}".replace(",", ".")
+
+    meses_es = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+    dt_corte = datetime.strptime(fecha_corte, "%Y-%m-%d")
+    txt_corte = f"{dt_corte.day} {meses_es[dt_corte.month - 1]} {dt_corte.year}"
+    dt_hoy = datetime.strptime(fecha_hoy_local, "%Y-%m-%d")
+    dias_prov = max(0, (dt_hoy - dt_corte).days)
+
+    html_anual = f"""
+    <div style="background:#131221; color:#f8fafc; border-radius:12px; padding:12px; border:1px solid #2e2c48; font-family:'Segoe UI',sans-serif;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span style="font-weight:700; font-size:13px;">⊞ Tablero del lote · {lote_act}</span>
+            <span style="font-size:10px; color:#94a3b8;">2016–2025</span>
+        </div>
+        <div style="font-size:10px; color:#cbd5e1; margin-bottom:8px;">
+            <span style="color:#38bdf8;">━</span> Agua guardada &nbsp;|&nbsp; <span style="color:#f59e0b;">▮</span> Días en que faltó agua ({dias_mitad_act}, {dias_prov} provisorios)
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:700; color:#94a3b8; margin-bottom:3px;">
+            <span>EL AÑO CONTRA UNO NORMAL</span>
+            <span>2016–2025</span>
+        </div>
+        <div style="font-size:10.5px; color:#cbd5e1; margin-bottom:10px; line-height:1.3;">
+            Hasta el <b>{txt_corte}</b>, contra la normal de esos mismos meses: los {dias_prov} días siguientes son provisorios y no entran.
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
+                <div style="font-size:10.5px; color:#cbd5e1;">Lluvia</div>
+                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(lluvia_act)} mm</div>
+                <div style="font-size:10px; color:#94a3b8;">normal {fmt_num(lluvia_norm)} mm · <b style="color:#f87171;">{signo_pct}{pct_lluvia} %</b></div>
+            </div>
+            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
+                <div style="font-size:10.5px; color:#cbd5e1;">Demanda de agua</div>
+                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(et0_act)} mm</div>
+                <div style="font-size:10px; color:#94a3b8;">normal {fmt_num(et0_norm)} mm</div>
+            </div>
+            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
+                <div style="font-size:10.5px; color:#cbd5e1;">Agua que faltó</div>
+                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(falto_act)} mm</div>
+                <div style="font-size:10px; color:#fbbf24;">{icono_alerta} {comparacion_falto} · normal {fmt_num(falto_norm)} mm</div>
+            </div>
+            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
+                <div style="font-size:10.5px; color:#cbd5e1;">Balde bajo la mitad</div>
+                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{dias_mitad_act} días</div>
+                <div style="font-size:10px; color:#94a3b8;">normal {dias_norm} días</div>
+            </div>
+        </div>
+
+        <div style="font-size:9.5px; color:#94a3b8; margin-top:8px;">
+            Actualizado el {datetime.now().strftime("%d %b a las %I:%M %p")} · Datos: Open-Meteo (CC BY 4.0) · días locales del lote.
+        </div>
+    </div>
+    """
+    st.markdown(html_anual, unsafe_allow_html=True)
+
 MODULOS_NOVEDADES = {
-    "🌦️ Tablero Climático & Aplicación (7 días)": modulo_tablero_clima_lote,
+    "🌦️ Pronóstico 7 días & Aplicación": modulo_tablero_clima_lote,
+    "📊 Balance Anual vs Normal (2016–2025)": modulo_balance_anual_normal,
 }
 
 # ==============================================================================
