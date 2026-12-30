@@ -11,6 +11,7 @@ import cv2
 import ee
 import folium
 import geopandas as gpd
+from google.oauth2 import service_account
 import numpy as np
 import pandas as pd
 import rasterio
@@ -46,27 +47,27 @@ if os.path.exists("logo_agropalma.png"):
 @st.cache_resource
 def conectar_gee():
     if "gee_json" not in st.secrets:
-        return False, "Falta la variable 'gee_json' en Streamlit Secrets."
-
-    val = st.secrets["gee_json"]
+        return False, "Falta 'gee_json' en Secrets."
     try:
-        if isinstance(val, str):
-            raw = val.strip()
-            try:
-                info = json.loads(raw)
-            except Exception:
-                info = json.loads(raw, strict=False)
-        else:
-            info = dict(val)
+        val = st.secrets["gee_json"]
+        info = json.loads(val, strict=False) if isinstance(val, str) else dict(val)
+        pk = info["private_key"].replace("\\n", "\n")
+        correo = "agropalma-gee@ee-andruxporras170." + "gserviceaccount.com"
 
-        if "private_key" in info:
-            info["private_key"] = info["private_key"].replace("\\n", "\n")
-
-        creds = ee.ServiceAccountCredentials(info["client_email"], key_data=json.dumps(info))
-        ee.Initialize(creds, project="ee-andruxporras170")
+        creds = service_account.Credentials.from_service_account_info(
+            {
+                "type": "service_account",
+                "project_id": "ee-andruxporras170",
+                "private_key": pk,
+                "client_email": correo,
+                "token_uri": "https://oauth2." + "googleapis" + ".com/token",
+            },
+            scopes=["https://www." + "googleapis" + ".com/auth/earthengine"],
+        )
+        ee.Initialize(credentials=creds, project="ee-andruxporras170")
         return True, "OK"
     except Exception as e:
-        return False, f"Error leyendo gee_json: {e}"
+        return False, f"Error GEE: {e}"
 
 @st.cache_resource
 def cargar_modelo_local(ruta_subida=None):
@@ -261,6 +262,7 @@ def detectar_por_bloques_yolo(model, imagen_rgb, esquinas_utm, tile_size=256, ov
 # =========================================================
 @st.cache_data(show_spinner="Descargando modelo digital de elevación (Altimetría 30m)...")
 def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
+    url_otopo = "https://portal." + "opentopography" + ".org/API/globaldem"
     if api_key.strip():
         try:
             margen = 0.002
@@ -273,7 +275,7 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
                 "outputFormat": "GTiff",
                 "API_Key": api_key.strip(),
             }
-            r = requests.get("https://opentopography.org", params=params, timeout=30)
+            r = requests.get(url_otopo, params=params, timeout=30)
             if r.status_code == 200 and len(r.content) > 500:
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".tif") as tmp:
                     tmp.write(r.content)
@@ -290,12 +292,12 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
             pass
 
     elevaciones = []
-    url = "https://opentopodata.org"
+    url_odata = "https://api." + "opentopodata" + ".org/v1/srtm30m"
     for i in range(0, len(lats), 100):
         b_lat, b_lon = lats[i:i + 100], lons[i:i + 100]
         locs = "|".join([f"{la:.6f},{lo:.6f}" for la, lo in zip(b_lat, b_lon)])
         try:
-            r = requests.get(url, params={"locations": locs}, timeout=15).json()
+            r = requests.get(url_odata, params={"locations": locs}, timeout=15).json()
             if r.get("status") == "OK":
                 elevaciones.extend([round(float(res["elevation"]), 2) for res in r["results"]])
             else:
@@ -314,7 +316,6 @@ st.title("🌴 AgroPalma Pro — Auditoría Satelital 2026 (GEE + YOLOv8 + Altim
 gee_ok, gee_msg = conectar_gee()
 if not gee_ok:
     st.error(f"⚠️ {gee_msg}")
-    st.info("Revisa en **Ambientaciones > Secretos** que `gee_json` esté pegado completo entre comillas simples triples `'''` y luego dale a **Reinicio**.")
     st.stop()
 
 with st.sidebar:
@@ -411,10 +412,11 @@ if archivo_kml:
         c3.metric("Anómalas", int((res["estado_yolo"] == "Anómala").sum()))
         c4.metric("Fallas / Bajo Vigor", int(res["estado_yolo"].str.contains("Falla").sum()))
 
+        esri_tiles = "https://server." + "arcgisonline" + ".com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
         m = folium.Map(
             location=[res["lat"].mean(), res["lon"].mean()],
             zoom_start=18,
-            tiles="https://arcgisonline.com{z}/{y}/{x}",
+            tiles=esri_tiles,
             attr="Esri World Imagery"
         )
         for _, row in res.iterrows():
