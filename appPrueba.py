@@ -688,7 +688,6 @@ def obtener_clima_openmeteo_local(lat, lon):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def obtener_historico_openmeteo_local(lat, lon):
-    # Obtener primero la fecha local actual del lote desde Open-Meteo
     datos_hoy = obtener_clima_openmeteo_local(lat, lon)
     if datos_hoy and "daily" in datos_hoy and datos_hoy["daily"].get("time"):
         idx_local = min(30, len(datos_hoy["daily"]["time"]) - 1)
@@ -708,7 +707,7 @@ def obtener_historico_openmeteo_local(lat, lon):
         "start_date": inicio_anio,
         "end_date": fin_cerrado,
         "daily": "precipitation_sum,et0_fao_evapotranspiration",
-        "timezone": "auto",  # Días locales del lote
+        "timezone": "auto",
     }
     params_norm = {
         "latitude": round(float(lat), 5),
@@ -716,7 +715,7 @@ def obtener_historico_openmeteo_local(lat, lon):
         "start_date": "2016-01-01",
         "end_date": "2025-12-31",
         "daily": "precipitation_sum,et0_fao_evapotranspiration",
-        "timezone": "auto",  # Días locales del lote
+        "timezone": "auto",
     }
     try:
         r1 = requests.get(url_arch, params=params_act, timeout=18)
@@ -851,24 +850,24 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
         else:
             bg_app, col_app = "#27273a", "#94a3b8"
 
-        columnas_html += f"""
-        <div style="flex:1; min-width:56px; border-radius:8px; padding:5px 2px; text-align:center; {borde_hoy}">
-            <div style="font-weight:700; font-size:11px; color:#f8fafc;">{nom_dia}</div>
-            <div style="font-size:9.5px; color:#94a3b8; margin-bottom:3px;">{fecha_corta}</div>
-            <div style="font-size:15px; margin:2px 0;">{icono}</div>
-            <div style="font-weight:700; font-size:11px; color:{color_prob}; margin:3px 0;">{prob}%</div>
-            <div style="width:14px; height:34px; border:1.5px solid #64748b; border-radius:3px; margin:2px auto; position:relative; overflow:hidden; background:#151525;">
-                <div style="position:absolute; bottom:0; left:0; right:0; height:{pct_vaso}%; background:#38bdf8;"></div>
-            </div>
-            <div style="font-size:10px; font-weight:700; color:#e2e8f0; margin:2px 0;">{mm_txt}</div>
-            <div style="font-size:11px; font-weight:700; color:#f8fafc;">{tmax}°</div>
-            <div style="width:4px; height:22px; background:linear-gradient(180deg,#f59e0b,#eab308); border-radius:2px; margin:3px auto;"></div>
-            <div style="font-size:10.5px; color:#cbd5e1;">{tmin}°</div>
-            <div style="font-size:9.5px; color:#94a3b8; margin:2px 0;">💨{rafaga}</div>
-            <div style="background:{bg_app}; color:{col_app}; font-weight:700; font-size:10px; border-radius:4px; padding:1px 0; margin:3px 2px;">{hrs_aplicar}h</div>
-            <div style="font-size:10px; color:#60a5fa; font-weight:600;">{hrs_mojada}h</div>
-        </div>
-        """
+        columnas_html += (
+            f'<div style="flex:1; min-width:52px; border-radius:8px; padding:5px 2px; text-align:center; {borde_hoy}">'
+            f'<div style="font-weight:700; font-size:11px; color:#f8fafc;">{nom_dia}</div>'
+            f'<div style="font-size:9.5px; color:#94a3b8; margin-bottom:3px;">{fecha_corta}</div>'
+            f'<div style="font-size:15px; margin:2px 0;">{icono}</div>'
+            f'<div style="font-weight:700; font-size:11px; color:{color_prob}; margin:3px 0;">{prob}%</div>'
+            f'<div style="width:14px; height:34px; border:1.5px solid #64748b; border-radius:3px; margin:2px auto; position:relative; overflow:hidden; background:#151525;">'
+            f'<div style="position:absolute; bottom:0; left:0; right:0; height:{pct_vaso}%; background:#38bdf8;"></div>'
+            f'</div>'
+            f'<div style="font-size:10px; font-weight:700; color:#e2e8f0; margin:2px 0;">{mm_txt}</div>'
+            f'<div style="font-size:11px; font-weight:700; color:#f8fafc;">{tmax}°</div>'
+            f'<div style="width:4px; height:22px; background:linear-gradient(180deg,#f59e0b,#eab308); border-radius:2px; margin:3px auto;"></div>'
+            f'<div style="font-size:10.5px; color:#cbd5e1;">{tmin}°</div>'
+            f'<div style="font-size:9.5px; color:#94a3b8; margin:2px 0;">💨{rafaga}</div>'
+            f'<div style="background:{bg_app}; color:{col_app}; font-weight:700; font-size:10px; border-radius:4px; padding:1px 0; margin:3px 2px;">{hrs_aplicar}h</div>'
+            f'<div style="font-size:10px; color:#60a5fa; font-weight:600;">{hrs_mojada}h</div>'
+            f'</div>'
+        )
 
     aviso_lluvia = (
         f"💧 Puede llover {' · '.join(dias_lluvia_texto)}."
@@ -876,37 +875,34 @@ def modulo_tablero_clima_lote(lote_act, palmas_lote):
         else "☀️ Sin lluvias significativas previstas en los próximos 7 días."
     )
 
-    tablero_html = f"""
-    <div style="background:#131221; color:#f8fafc; border-radius:12px; padding:10px; border:1px solid #2e2c48; font-family:'Segoe UI',sans-serif;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-            <span style="font-weight:700; font-size:13px;">⊞ Tablero del lote · {lote_act}</span>
-            <span style="font-size:9.5px; color:#94a3b8;">{tz_lote}</span>
-        </div>
-        <div style="font-size:10.5px; color:#cbd5e1; margin-bottom:6px;">🟡 {alerta_calor}</div>
-        <div style="background:#1d1b31; border-radius:7px; padding:6px 10px; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <span style="font-size:11px; color:#e2e8f0;">Agua · 30 días <b style="color:{color_agua}; font-size:12px;">{balance_30d} mm</b></span>
-            <span style="color:{color_agua}; font-weight:800; font-size:10.5px;">{estado_agua} ›</span>
-        </div>
-        <div style="display:flex; justify-content:space-between; font-size:9.5px; color:#94a3b8; margin-bottom:4px;">
-            <span>PRÓXIMOS 7 DÍAS</span>
-            <span>pronóstico</span>
-        </div>
-        <div style="display:flex; gap:3px; overflow-x:auto; padding-bottom:4px;">
-            {columnas_html}
-        </div>
-        <div style="font-size:9px; color:#94a3b8; border-top:1px solid #272540; padding-top:5px; margin-top:4px; line-height:1.35;">
-            Última fila: hoja mojada por noche.<br>
-            % = chance de lluvia &nbsp;|&nbsp; ▯ vaso lleno = 10 mm &nbsp;|&nbsp; 💨 ráfagas km/h &nbsp;|&nbsp;
-            <span style="background:#14532d; color:#4ade80; padding:0 4px; border-radius:3px;">2h</span> = horas para aplicar
-        </div>
-        <div style="background:#1b2538; border:1px solid #2d3f5e; border-radius:6px; padding:5px 8px; margin-top:6px; font-size:10.5px; color:#e0f2fe;">
-            {aviso_lluvia}
-        </div>
-        <div style="font-size:9px; color:#64748b; margin-top:5px;">
-            Datos: Open-Meteo (CC BY 4.0) · días locales del lote.
-        </div>
-    </div>
-    """
+    tablero_html = (
+        f'<div style="background:#131221; color:#f8fafc; border-radius:12px; padding:10px; border:1px solid #2e2c48; font-family:\'Segoe UI\',sans-serif;">'
+        f'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">'
+        f'<span style="font-weight:700; font-size:13px;">⊞ Tablero del lote · {lote_act}</span>'
+        f'<span style="font-size:9.5px; color:#94a3b8;">{tz_lote}</span>'
+        f'</div>'
+        f'<div style="font-size:10.5px; color:#cbd5e1; margin-bottom:6px;">🟡 {alerta_calor}</div>'
+        f'<div style="background:#1d1b31; border-radius:7px; padding:6px 10px; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">'
+        f'<span style="font-size:11px; color:#e2e8f0;">Agua · 30 días <b style="color:{color_agua}; font-size:12px;">{balance_30d} mm</b></span>'
+        f'<span style="color:{color_agua}; font-weight:800; font-size:10.5px;">{estado_agua} ›</span>'
+        f'</div>'
+        f'<div style="display:flex; justify-content:space-between; font-size:9.5px; color:#94a3b8; margin-bottom:4px;">'
+        f'<span>PRÓXIMOS 7 DÍAS</span><span>pronóstico</span>'
+        f'</div>'
+        f'<div style="display:flex; gap:3px; overflow-x:auto; padding-bottom:4px;">{columnas_html}</div>'
+        f'<div style="font-size:9px; color:#94a3b8; border-top:1px solid #272540; padding-top:5px; margin-top:4px; line-height:1.35;">'
+        f'Última fila: hoja mojada por noche.<br>'
+        f'% = chance de lluvia &nbsp;|&nbsp; ▯ vaso lleno = 10 mm &nbsp;|&nbsp; 💨 ráfagas km/h &nbsp;|&nbsp;'
+        f'<span style="background:#14532d; color:#4ade80; padding:0 4px; border-radius:3px;">2h</span> = horas para aplicar'
+        f'</div>'
+        f'<div style="background:#1b2538; border:1px solid #2d3f5e; border-radius:6px; padding:5px 8px; margin-top:6px; font-size:10.5px; color:#e0f2fe;">'
+        f'{aviso_lluvia}'
+        f'</div>'
+        f'<div style="font-size:9px; color:#64748b; margin-top:5px;">'
+        f'Datos: Open-Meteo (CC BY 4.0) · días locales del lote.'
+        f'</div>'
+        f'</div>'
+    )
     st.markdown(tablero_html, unsafe_allow_html=True)
 
 def modulo_balance_anual_normal(lote_act, palmas_lote):
@@ -921,7 +917,7 @@ def modulo_balance_anual_normal(lote_act, palmas_lote):
         st.warning("⚠️ No se pudo cargar el archivo histórico de Open-Meteo.")
         return
 
-    lluvia_act, et0_act, falto_act, dias_mitad_act, serie_b, _ = simular_balde_hidrico(
+    lluvia_act, et0_act, falto_act, dias_mitad_act, _, _ = simular_balde_hidrico(
         d_act["daily"]["precipitation_sum"], d_act["daily"]["et0_fao_evapotranspiration"]
     )
 
@@ -957,51 +953,48 @@ def modulo_balance_anual_normal(lote_act, palmas_lote):
     dt_hoy = datetime.strptime(fecha_hoy_local, "%Y-%m-%d")
     dias_prov = max(0, (dt_hoy - dt_corte).days)
 
-    html_anual = f"""
-    <div style="background:#131221; color:#f8fafc; border-radius:12px; padding:12px; border:1px solid #2e2c48; font-family:'Segoe UI',sans-serif;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <span style="font-weight:700; font-size:13px;">⊞ Tablero del lote · {lote_act}</span>
-            <span style="font-size:10px; color:#94a3b8;">2016–2025</span>
-        </div>
-        <div style="font-size:10px; color:#cbd5e1; margin-bottom:8px;">
-            <span style="color:#38bdf8;">━</span> Agua guardada &nbsp;|&nbsp; <span style="color:#f59e0b;">▮</span> Días en que faltó agua ({dias_mitad_act}, {dias_prov} provisorios)
-        </div>
-        <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:700; color:#94a3b8; margin-bottom:3px;">
-            <span>EL AÑO CONTRA UNO NORMAL</span>
-            <span>2016–2025</span>
-        </div>
-        <div style="font-size:10.5px; color:#cbd5e1; margin-bottom:10px; line-height:1.3;">
-            Hasta el <b>{txt_corte}</b>, contra la normal de esos mismos meses: los {dias_prov} días siguientes son provisorios y no entran.
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
-                <div style="font-size:10.5px; color:#cbd5e1;">Lluvia</div>
-                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(lluvia_act)} mm</div>
-                <div style="font-size:10px; color:#94a3b8;">normal {fmt_num(lluvia_norm)} mm · <b style="color:#f87171;">{signo_pct}{pct_lluvia} %</b></div>
-            </div>
-            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
-                <div style="font-size:10.5px; color:#cbd5e1;">Demanda de agua</div>
-                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(et0_act)} mm</div>
-                <div style="font-size:10px; color:#94a3b8;">normal {fmt_num(et0_norm)} mm</div>
-            </div>
-            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
-                <div style="font-size:10.5px; color:#cbd5e1;">Agua que faltó</div>
-                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(falto_act)} mm</div>
-                <div style="font-size:10px; color:#fbbf24;">{icono_alerta} {comparacion_falto} · normal {fmt_num(falto_norm)} mm</div>
-            </div>
-            <div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">
-                <div style="font-size:10.5px; color:#cbd5e1;">Balde bajo la mitad</div>
-                <div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{dias_mitad_act} días</div>
-                <div style="font-size:10px; color:#94a3b8;">normal {dias_norm} días</div>
-            </div>
-        </div>
-
-        <div style="font-size:9.5px; color:#94a3b8; margin-top:8px;">
-            Actualizado el {datetime.now().strftime("%d %b a las %I:%M %p")} · Datos: Open-Meteo (CC BY 4.0) · días locales del lote.
-        </div>
-    </div>
-    """
+    html_anual = (
+        f'<div style="background:#131221; color:#f8fafc; border-radius:12px; padding:12px; border:1px solid #2e2c48; font-family:\'Segoe UI\',sans-serif;">'
+        f'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">'
+        f'<span style="font-weight:700; font-size:13px;">⊞ Tablero del lote · {lote_act}</span>'
+        f'<span style="font-size:10px; color:#94a3b8;">2016–2025</span>'
+        f'</div>'
+        f'<div style="font-size:10px; color:#cbd5e1; margin-bottom:8px;">'
+        f'<span style="color:#38bdf8;">━</span> Agua guardada &nbsp;|&nbsp; <span style="color:#f59e0b;">▮</span> Días en que faltó agua ({dias_mitad_act}, {dias_prov} provisorios)'
+        f'</div>'
+        f'<div style="display:flex; justify-content:space-between; font-size:10px; font-weight:700; color:#94a3b8; margin-bottom:3px;">'
+        f'<span>EL AÑO CONTRA UNO NORMAL</span><span>2016–2025</span>'
+        f'</div>'
+        f'<div style="font-size:10.5px; color:#cbd5e1; margin-bottom:10px; line-height:1.3;">'
+        f'Hasta el <b>{txt_corte}</b>, contra la normal de esos mismos meses: los {dias_prov} días siguientes son provisorios y no entran.'
+        f'</div>'
+        f'<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">'
+        f'<div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">'
+        f'<div style="font-size:10.5px; color:#cbd5e1;">Lluvia</div>'
+        f'<div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(lluvia_act)} mm</div>'
+        f'<div style="font-size:10px; color:#94a3b8;">normal {fmt_num(lluvia_norm)} mm · <b style="color:#f87171;">{signo_pct}{pct_lluvia} %</b></div>'
+        f'</div>'
+        f'<div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">'
+        f'<div style="font-size:10.5px; color:#cbd5e1;">Demanda de agua</div>'
+        f'<div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(et0_act)} mm</div>'
+        f'<div style="font-size:10px; color:#94a3b8;">normal {fmt_num(et0_norm)} mm</div>'
+        f'</div>'
+        f'<div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">'
+        f'<div style="font-size:10.5px; color:#cbd5e1;">Agua que faltó</div>'
+        f'<div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{fmt_num(falto_act)} mm</div>'
+        f'<div style="font-size:10px; color:#fbbf24;">{icono_alerta} {comparacion_falto} · normal {fmt_num(falto_norm)} mm</div>'
+        f'</div>'
+        f'<div style="background:#1b1a2e; border:1px solid #2d2b4a; border-radius:8px; padding:8px;">'
+        f'<div style="font-size:10.5px; color:#cbd5e1;">Balde bajo la mitad</div>'
+        f'<div style="font-size:18px; font-weight:800; color:#ffffff; margin:2px 0;">{dias_mitad_act} días</div>'
+        f'<div style="font-size:10px; color:#94a3b8;">normal {dias_norm} días</div>'
+        f'</div>'
+        f'</div>'
+        f'<div style="font-size:9.5px; color:#94a3b8; margin-top:8px;">'
+        f'Actualizado el {datetime.now().strftime("%d %b a las %I:%M %p")} · Datos: Open-Meteo (CC BY 4.0) · días locales del lote.'
+        f'</div>'
+        f'</div>'
+    )
     st.markdown(html_anual, unsafe_allow_html=True)
 
 MODULOS_NOVEDADES = {
