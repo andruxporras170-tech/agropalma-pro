@@ -660,17 +660,181 @@ for flag, val_def in [
 ]:
     if flag not in st.session_state:
         st.session_state[flag] = val_def
+# ==============================================================================
+# 4. REGISTRO DE MÓDULOS DE NOVEDADES (CONECTADOS A COORDENADAS DEL LOTE)
+# ==============================================================================
+@st.cache_data(ttl=1800, show_spinner=False)
+def obtener_clima_agronomico_lote(lat, lon):
+    try:
+        url = (
+            f"https://open-meteo.com{lat:.4f}&longitude={lon:.4f}"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,"
+            "precipitation_sum,precipitation_probability_max,wind_gusts_10m_max,et0_fao_evapotranspiration"
+            "&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,wind_speed_10m,dew_point_2m"
+            "&past_days=30&forecast_days=7&timezone=auto"
+        )
+        r = requests.get(url, timeout=12)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
 
-# ==============================================================================
-# 4. REGISTRO DE MÓDULOS DE NOVEDADES (AQUÍ AGREGAREMOS NUEVAS FUNCIONES SIN TOCAR EL CORE)
-# ==============================================================================
-def modulo_sanidad_fitosanitaria(lote_act, palmas_lote):
-    st.caption("Aquí conectaremos el registro de plagas, enfermedades (PC, anillo rojo, defoliadores) y alertas por palma.")
-    if palmas_lote:
-        st.info(f"Lote **{lote_act}** listo con **{len(palmas_lote)}** palmas georreferenciadas en `EPSG:2202`.")
+def modulo_tablero_clima_lote(lote_act, palmas_lote):
+    info_l = st.session_state.lotes_kml.get(lote_act, {})
+    lat_c = info_l.get("lat", palmas_lote[0]["lat"] if palmas_lote else 8.9115)
+    lon_c = info_l.get("lon", palmas_lote[0]["lon"] if palmas_lote else -71.6512)
+
+    datos = obtener_clima_agronomico_lote(lat_c, lon_c)
+    if not datos or "daily" not in datos:
+        st.warning("⚠️ Sin conexión con el satélite meteorológico en este momento.")
+        return
+
+    daily = datos["daily"]
+    hourly = datos.get("hourly", {})
+    fechas = daily["time"]
+    lluvias = daily["precipitation_sum"]
+    et0 = daily.get("et0_fao_evapotranspiration", [4.2] * len(fechas))
+
+    # 1. Balance hídrico acumulado últimos 30 días (Precipitación - Evapotranspiración)
+    idx_hoy = min(30, len(fechas) - 1)
+    lluvia_30d = sum(x or 0.0 for x in lluvias[:idx_hoy])
+    et0_30d = sum(x or 4.0 for x in et0[:idx_hoy])
+    balance_30d = int(round(lluvia_30d - et0_30d))
+
+    if balance_30d <= -80:
+        estado_agua, color_agua = "CRÍTICO", "#ff4d6d"
+    elif balance_30d < -30:
+        estado_agua, color_agua = "DÉFICIT", "#fbbf24"
+    else:
+        estado_agua, color_agua = "ÓPTIMO", "#4ade80"
+
+    sens_max = int(round(max(x or 32 for x in daily["apparent_temperature_max"][idx_hoy:idx_hoy + 3])))
+    alerta_calor = (
+        f"Sensación hasta {sens_max}° · agua y sombra para la cuadrilla"
+        if sens_max >= 34
+        else f"Sensación térmica máx {sens_max}° · condiciones normales de labor"
+    )
+
+    dias_es = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+    columnas_html = ""
+    dias_lluvia_texto = []
+
+    for offset in range(7):
+        idx = idx_hoy + offset
+        if idx >= len(fechas):
+            break
+        dt_obj = datetime.strptime(fechas[idx], "%Y-%m-%d")
+        nom_dia = "Hoy" if offset == 0 else ("Mañ." if offset == 1 else dias_es[dt_obj.weekday()])
+        fecha_corta = f"{dt_obj.day}/{dt_obj.month}"
+
+        prob = int(round(daily["precipitation_probability_max"][idx] or 0))
+        mm = float(lluvias[idx] or 0.0)
+        tmax = int(round(daily["temperature_2m_max"][idx] or 32))
+        tmin = int(round(daily["temperature_2m_min"][idx] or 24))
+        rafaga = int(round(daily["wind_gusts_10m_max"][idx] or 20))
+
+        # Calcular horas ideales para aplicar (T < 31°C, HR > 55%, Viento < 15 km/h, Prob lluvia < 35%)
+        # y horas de hoja mojada nocturna (HR >= 90% o T - PuntoRocío <= 1.5°C entre 18:00 y 06:00)
+        h_ini, h_fin = idx * 24, (idx + 1) * 24
+        hrs_aplicar = 0
+        hrs_mojada = 0
+        if "temperature_2m" in hourly and h_fin <= len(hourly["temperature_2m"]):
+            for h in range(h_ini, h_fin):
+                hora_dia = h % 24
+                t_h = hourly["temperature_2m"][h] or 28
+                hr_h = hourly["relative_humidity_2m"][h] or 75
+                v_h = hourly["wind_speed_10m"][h] or 10
+                p_h = hourly["precipitation_probability"][h] or 0
+                dp_h = hourly["dew_point_2m"][h] or (t_h - 3)
+
+                if 6 <= hora_dia <= 17 and t_h <= 31.5 and hr_h >= 52 and v_h <= 16 and p_h < 35:
+                    hrs_aplicar += 1
+                if (hora_dia >= 18 or hora_dia <= 6) and (hr_h >= 90 or (t_h - dp_h) <= 1.5):
+                    hrs_mojada += 1
+
+        # Icono y colores dinámicos
+        if prob >= 60 or mm >= 2.0:
+            icono = "🌧️"
+            color_prob = "#60a5fa"
+        elif prob >= 25:
+            icono = "🌦️"
+            color_prob = "#cbd5e1"
+        else:
+            icono = "☁️"
+            color_prob = "#e2e8f0"
+
+        if prob >= 60 and mm >= 1.5:
+            dias_lluvia_texto.append(f"{nom_dia.lower()} {dt_obj.day}: {prob} %, {mm:.1f}".replace(".", ",") + " mm")
+
+        pct_vaso = min(100, int(round((mm / 10.0) * 100)))
+        mm_txt = "<0,1" if (0 < mm < 0.1) else (f"{mm:.1f}".replace(".", ",") + " mm")
+        borde_hoy = "border: 1px solid #3b82f6; background: rgba(30, 58, 138, 0.25);" if offset == 0 else ""
+
+        if hrs_aplicar >= 4:
+            bg_app, col_app = "#14532d", "#4ade80"
+        elif hrs_aplicar >= 1:
+            bg_app, col_app = "#1e3a2f", "#86efac"
+        else:
+            bg_app, col_app = "#27273a", "#94a3b8"
+
+        columnas_html += f"""
+        <div style="flex:1; min-width:58px; border-radius:8px; padding:5px 3px; text-align:center; {borde_hoy}">
+            <div style="font-weight:700; font-size:11px; color:#f8fafc;">{nom_dia}</div>
+            <div style="font-size:9.5px; color:#94a3b8; margin-bottom:3px;">{fecha_corta}</div>
+            <div style="font-size:15px; margin:2px 0;">{icono}</div>
+            <div style="font-weight:700; font-size:11px; color:{color_prob}; margin:3px 0;">{prob}%</div>
+            <div style="width:14px; height:34px; border:1.5px solid #64748b; border-radius:3px; margin:2px auto; position:relative; overflow:hidden; background:#151525;">
+                <div style="position:absolute; bottom:0; left:0; right:0; height:{pct_vaso}%; background:#38bdf8;"></div>
+            </div>
+            <div style="font-size:10px; font-weight:700; color:#e2e8f0; margin:2px 0;">{mm_txt}</div>
+            <div style="font-size:11px; font-weight:700; color:#f8fafc;">{tmax}°</div>
+            <div style="width:4px; height:22px; background:linear-gradient(180deg,#f59e0b,#eab308); border-radius:2px; margin:3px auto;"></div>
+            <div style="font-size:10.5px; color:#cbd5e1;">{tmin}°</div>
+            <div style="font-size:9.5px; color:#94a3b8; margin:2px 0;">💨{rafaga}</div>
+            <div style="background:{bg_app}; color:{col_app}; font-weight:700; font-size:10px; border-radius:4px; padding:1px 0; margin:3px 2px;">{hrs_aplicar}h</div>
+            <div style="font-size:10px; color:#60a5fa; font-weight:600;">{hrs_mojada}h</div>
+        </div>
+        """
+
+    aviso_lluvia = (
+        f"💧 Puede llover {' · '.join(dias_lluvia_texto)}."
+        if dias_lluvia_texto
+        else "☀️ Sin lluvias significativas previstas en los próximos 7 días."
+    )
+
+    tablero_html = f"""
+    <div style="background:#131221; color:#f8fafc; border-radius:12px; padding:10px; border:1px solid #2e2c48; font-family:'Segoe UI',sans-serif;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <span style="font-weight:700; font-size:13px;">⊞ Tablero Climático · {lote_act}</span>
+            <span style="font-size:10px; color:#94a3b8;">EPS:2202 ({lat_c:.4f}, {lon_c:.4f})</span>
+        </div>
+        <div style="font-size:10.5px; color:#cbd5e1; margin-bottom:6px;">🟡 {alerta_calor}</div>
+        <div style="background:#1d1b31; border-radius:7px; padding:6px 10px; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <span style="font-size:11px; color:#e2e8f0;">Agua · 30 días <b style="color:{color_agua}; font-size:12px;">{balance_30d} mm</b></span>
+            <span style="color:{color_agua}; font-weight:800; font-size:10.5px;">{estado_agua} ›</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:9.5px; color:#94a3b8; margin-bottom:4px;">
+            <span>PRÓXIMOS 7 DÍAS</span>
+            <span>pronóstico</span>
+        </div>
+        <div style="display:flex; gap:3px; overflow-x:auto; padding-bottom:4px;">
+            {columnas_html}
+        </div>
+        <div style="font-size:9px; color:#94a3b8; border-top:1px solid #272540; padding-top:5px; margin-top:4px; line-height:1.35;">
+            Última fila: hoja mojada por noche.<br>
+            % = chance de lluvia &nbsp;|&nbsp; ▯ vaso lleno = 10 mm &nbsp;|&nbsp; 💨 ráfagas km/h &nbsp;|&nbsp;
+            <span style="background:#14532d; color:#4ade80; padding:0 4px; border-radius:3px;">2h</span> = horas para aplicar
+        </div>
+        <div style="background:#1b2538; border:1px solid #2d3f5e; border-radius:6px; padding:5px 8px; margin-top:6px; font-size:10.5px; color:#e0f2fe;">
+            {aviso_lluvia}
+        </div>
+    </div>
+    """
+    st.markdown(tablero_html, unsafe_allow_html=True)
 
 MODULOS_NOVEDADES = {
-    "🦠 Sanidad Fitosanitaria (Próximo)": modulo_sanidad_fitosanitaria,
+    "🌦️ Tablero Climático & Aplicación (7 días)": modulo_tablero_clima_lote,
 }
 
 # ==============================================================================
