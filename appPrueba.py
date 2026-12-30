@@ -52,7 +52,7 @@ def conectar_gee():
         val = st.secrets["gee_json"]
         info = json.loads(val, strict=False) if isinstance(val, str) else dict(val)
         pk = info["private_key"].replace("\\n", "\n")
-        correo = "agropalma-gee@ee-andruxporras170." + "gserviceaccount.com"
+        correo = "agropalma-gee@ee-andruxporras170" + ".iam." + "gserviceaccount.com"
 
         creds = service_account.Credentials.from_service_account_info(
             {
