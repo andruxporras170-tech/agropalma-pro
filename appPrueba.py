@@ -109,7 +109,7 @@ st.markdown(
         min-height: 28px !important;
     }}
 
-    /* Botones y desplegables superiores estilo escritorio QGIS (texto oscuro nítido) */
+    /* Botones y desplegables superiores estilo escritorio QGIS */
     div.stButton > button[kind="secondary"],
     div[data-testid="stPopover"] > button {{
         background-color: #ffffff !important;
@@ -429,7 +429,6 @@ def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=9.0, angulo_deg=11.
                 )
             linea += 1
     return puntos
-
 def _deg2num(lat_deg, lon_deg, zoom):
     lat_rad = math.radians(lat_deg)
     n = 2.0 ** zoom
@@ -1041,11 +1040,160 @@ with col_docks:
     densidad = round((sanas + resiembras) / ha_act, 1) if ha_act > 0 else 0.0
 
     with st.expander(f"Σ Estadísticas · {lote_act}", expanded=True):
-        st.markdown(
-            f"""
-            <table class="qgis-stats-table">
-                <tbody>
-                    <tr><td>Área (EPSG:2202)</td><td><b>{ha_act} ha</b> ({perim_act} m)</td></tr>
-                    <tr><td>Posiciones Malla</td><td>{total_pos:,}</td></tr>
-                    <tr><td>Palmas Activas</td><td><b style="color:#15803d;">{sanas + resiembras:,}</b> ({densidad} p/ha)</td></tr>
-                    <tr><td>Fallas / Malas</td>
+        tabla_html = (
+            f'<table class="qgis-stats-table"><tbody>'
+            f'<tr><td>Área (EPSG:2202)</td><td><b>{ha_act} ha</b> ({perim_act} m)</td></tr>'
+            f'<tr><td>Posiciones Malla</td><td>{total_pos:,}</td></tr>'
+            f'<tr><td>Palmas Activas</td><td><b style="color:#15803d;">{sanas + resiembras:,}</b> ({densidad} p/ha)</td></tr>'
+            f'<tr><td>Fallas / Malas</td><td><b style="color:#dc2626;">{fallas:,} ({pct_falla}%)</b></td></tr>'
+            f'<tr><td>Resiembras</td><td><b style="color:#ca8a04;">{resiembras:,}</b></td></tr>'
+            f'</tbody></table>'
+        )
+        st.markdown(tabla_html, unsafe_allow_html=True)
+
+# --- 3. LIENZO CENTRAL DEL MAPA ---
+with col_canvas:
+    if lote_act in st.session_state.lotes_kml:
+        centro = [st.session_state.lotes_kml[lote_act]["lat"], st.session_state.lotes_kml[lote_act]["lon"]]
+    elif palmas_lote:
+        centro = [palmas_lote[0]["lat"], palmas_lote[0]["lon"]]
+    else:
+        centro = [8.9115, -71.6512]
+
+    utm_x_ref = info_lote.get("utm_x", 237011.0)
+    utm_y_ref = info_lote.get("utm_y", 994445.0)
+
+    m = folium.Map(location=centro, zoom_start=18, max_zoom=21, tiles=None)
+    host_sat = "mt1." + "google.com"
+    folium.TileLayer(
+        tiles=f"https://{host_sat}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
+        attr="Google Satellite",
+        max_zoom=21,
+        max_native_zoom=18,
+    ).add_to(m)
+
+    LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
+
+    if ver_poligonos and st.session_state.lotes_kml:
+        lotes_a_dibujar = st.session_state.lotes_kml.items() if mostrar_todos_lotes else [(lote_act, info_lote)]
+        for nom_l, datos_l in lotes_a_dibujar:
+            if not datos_l:
+                continue
+            es_activo = (nom_l == lote_act)
+            geo_layer = folium.GeoJson(
+                datos_l["geojson"],
+                interactive=False,
+                style_function=lambda _, act=es_activo: {
+                    "color": "#ff1e1e" if act else "#b91c1c",
+                    "weight": 2.6 if act else 1.5,
+                    "fillColor": "#ff1e1e",
+                    "fillOpacity": 0.03 if act else 0.0,
+                },
+            ).add_to(m)
+            if es_activo and not st.session_state.anclas_4 and st.session_state.nuevo_punto is None:
+                m.fit_bounds(geo_layer.get_bounds())
+
+    if st.session_state.ver_malla and 3 <= len(palmas_lote) <= 2500:
+        for p1, p2, _ in construir_segmentos_malla(palmas_lote, max_m=12.5):
+            folium.PolyLine([p1, p2], color="#38bdf8", weight=1, opacity=0.45, interactive=False).add_to(m)
+
+    if st.session_state.ver_nodos and palmas_lote:
+        for p in palmas_lote:
+            if st.session_state.solo_fallas and p["estado"] != "Falla":
+                continue
+            col_p = {"Sana": "#00e676", "Falla": "#ff1744", "Resiembra": "#facc15"}.get(p["estado"], "#00e676")
+            folium.CircleMarker(
+                location=[p["lat"], p["lon"]],
+                radius=4.5,
+                color="#111111",
+                weight=0.8,
+                fill=True,
+                fill_color=col_p,
+                fill_opacity=0.95,
+                tooltip=f"{p['id']} · {p['estado']}",
+            ).add_to(m)
+            if st.session_state.ver_etiquetas:
+                folium.Marker(
+                    location=[p["lat"], p["lon"]],
+                    icon=folium.DivIcon(
+                        html=f"<div style='font-size:9px; color:#fff; text-shadow:1px 1px 2px #000;'>{p['id']}</div>"
+                    ),
+                ).add_to(m)
+
+    for idx_a, (alat, alon) in enumerate(st.session_state.anclas_4, start=1):
+        folium.CircleMarker(
+            location=[alat, alon],
+            radius=7,
+            color="#7c3aed",
+            weight=2.5,
+            fill=True,
+            fill_color="#ffffff",
+            fill_opacity=1.0,
+            tooltip=f"Ancla #{idx_a}",
+        ).add_to(m)
+
+    if st.session_state.nuevo_punto is not None:
+        nlat, nlon = st.session_state.nuevo_punto
+        folium.CircleMarker(location=[nlat, nlon], radius=11, color="#facc15", weight=2, fill=False, interactive=False).add_to(m)
+        folium.CircleMarker(
+            location=[nlat, nlon],
+            radius=2.5,
+            color="#ff1744",
+            weight=2,
+            fill=True,
+            fill_color="#ff1744",
+            fill_opacity=1.0,
+            tooltip="Punto seleccionado",
+        ).add_to(m)
+
+    res_mapa = st_folium(m, height=580, use_container_width=True, key="qgis_map_canvas")
+
+    if res_mapa and res_mapa.get("last_clicked"):
+        clic = res_mapa["last_clicked"]
+        coord_clic = (clic["lat"], clic["lng"])
+        if coord_clic != st.session_state.ultimo_clic:
+            st.session_state.ultimo_clic = coord_clic
+            if len(st.session_state.anclas_4) < 4 and len(palmas_lote) == 0:
+                st.session_state.nuevo_punto = coord_clic
+                st.session_state.idx_seleccionado = None
+            else:
+                mejor_idx = None
+                mejor_dist = 0.000032
+                for i, p in enumerate(st.session_state.palmas):
+                    if p["lote"] != lote_act:
+                        continue
+                    d_deg = math.hypot(p["lat"] - coord_clic[0], p["lon"] - coord_clic[1])
+                    if d_deg < mejor_dist:
+                        mejor_dist = d_deg
+                        mejor_idx = i
+                if mejor_idx is not None:
+                    st.session_state.idx_seleccionado = mejor_idx
+                    st.session_state.nuevo_punto = None
+                else:
+                    st.session_state.nuevo_punto = coord_clic
+                    st.session_state.idx_seleccionado = None
+            st.rerun()
+
+# --- 4. TABLA DE ATRIBUTOS OPCIONAL ---
+if st.session_state.ver_tabla_atributos and palmas_lote:
+    st.dataframe(pd.DataFrame(palmas_lote), use_container_width=True, height=180)
+
+# --- 5. BARRA DE ESTADO INFERIOR QGIS ---
+if st.session_state.nuevo_punto is not None:
+    pt_st = gpd.GeoSeries([Point(st.session_state.nuevo_punto[1], st.session_state.nuevo_punto[0])], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
+    coord_texto = f"{pt_st.x:.1f}  {pt_st.y:.1f}"
+else:
+    coord_texto = f"{utm_x_ref:.1f}  {utm_y_ref:.1f}"
+
+barra_html = (
+    f'<div class="qgis-statusbar">'
+    f'<span>🔍 Ing. Andrux Porras · <b>{lote_act}</b></span>'
+    f'<span>Coordenada <span class="qgis-status-box">{coord_texto}</span></span>'
+    f'<span>Escala <span class="qgis-status-box">1:2,257</span></span>'
+    f'<span>Amplificador <span class="qgis-status-box">100%</span></span>'
+    f'<span>Rotación <span class="qgis-status-box">0,0 °</span></span>'
+    f'<span>☑️ Representar</span>'
+    f'<span class="qgis-epsg-badge">🌐 EPSG:2202</span>'
+    f'</div>'
+)
+st.markdown(barra_html, unsafe_allow_html=True)
