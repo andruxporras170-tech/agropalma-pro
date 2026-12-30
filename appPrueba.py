@@ -8,10 +8,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import LocateControl
+from fpdf import FPDF
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageDraw
 import requests
 from scipy.spatial import Delaunay
 from shapely.geometry import Point, Polygon
@@ -44,24 +45,25 @@ def obtener_logo_base64():
 _logo_b64 = obtener_logo_base64()
 _fondo_css = (
     f"""
-    background-image: linear-gradient(rgba(240, 240, 240, 0.86), rgba(240, 240, 240, 0.86)),
+    background-image: linear-gradient(rgba(236, 240, 245, 0.88), rgba(236, 240, 245, 0.88)),
                       url("data:image/jpeg;base64,{_logo_b64}") !important;
     background-repeat: no-repeat !important;
     background-position: center center !important;
-    background-size: 460px auto !important;
+    background-size: 480px auto !important;
     background-attachment: fixed !important;
     """
     if _logo_b64
-    else "background-color: #f0f0f0 !important;"
+    else "background-color: #ecf0f5 !important;"
 )
 
 _fondo_tablero_css = (
     f"""
-    background-image: linear-gradient(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.88)),
+    background-color: #ffffff !important;
+    background-image: linear-gradient(rgba(255, 255, 255, 0.87), rgba(255, 255, 255, 0.87)),
                       url("data:image/jpeg;base64,{_logo_b64}") !important;
     background-repeat: no-repeat !important;
     background-position: center center !important;
-    background-size: 210px auto !important;
+    background-size: 200px auto !important;
     """
     if _logo_b64
     else "background-color: #ffffff !important;"
@@ -70,13 +72,13 @@ _fondo_tablero_css = (
 st.markdown(
     f"""
     <style>
-    html, body, .stApp {{
+    html, body, .stApp, [data-testid="stAppViewContainer"] {{
         {_fondo_css}
-        color: #1e1e1e !important;
+        color: #111827 !important;
         font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
         font-size: 11.5px;
     }}
-    header[data-testid="stHeader"] {{ background: transparent; height: 0px; }}
+    header[data-testid="stHeader"] {{ background: transparent !important; height: 0px; }}
     .block-container {{ padding: 0.25rem 0.5rem 0.2rem 0.5rem; max-width: 100%; }}
 
     /* Cursor de cruz milimétrica QGIS sobre el mapa */
@@ -84,39 +86,44 @@ st.markdown(
         cursor: crosshair !important;
     }}
 
-    /* Forzar tema claro en widgets de Streamlit */
+    /* Forzar contraste legible en todos los textos, sliders y etiquetas */
+    label, label p, .stMarkdown p, [data-testid="stWidgetLabel"] p,
+    [data-testid="stSlider"] label, [data-testid="stCheckbox"] label p {{
+        color: #111827 !important;
+        font-weight: 600 !important;
+        font-size: 11.5px !important;
+    }}
+
     [data-testid="stFileUploader"] section {{
-        background-color: rgba(255, 255, 255, 0.92) !important;
+        background-color: rgba(255, 255, 255, 0.95) !important;
         border: 1px dashed #9ca3af !important;
         color: #1f2937 !important;
         padding: 4px !important;
     }}
-    [data-testid="stFileUploader"] section small,
-    [data-testid="stFileUploader"] section span,
-    label, .stMarkdown p {{
-        color: #1e1e1e !important;
-        font-size: 11.5px !important;
-    }}
     div[data-baseweb="select"] > div,
     div[data-baseweb="input"] > div {{
-        background-color: rgba(255, 255, 255, 0.94) !important;
+        background-color: #ffffff !important;
         color: #111827 !important;
         border: 1px solid #bdbdbd !important;
         border-radius: 3px !important;
         min-height: 28px !important;
     }}
 
-    /* Botones y desplegables estilo escritorio QGIS */
+    /* Botones y desplegables superiores estilo escritorio QGIS (texto oscuro nítido) */
     div.stButton > button[kind="secondary"],
     div[data-testid="stPopover"] > button {{
-        background-color: rgba(248, 249, 250, 0.92) !important;
-        color: #1e1e1e !important;
-        border: 1px solid #c4c4c4 !important;
+        background-color: #ffffff !important;
+        color: #111827 !important;
+        border: 1px solid #b8c0cc !important;
         border-radius: 3px !important;
         padding: 3px 8px !important;
         font-size: 11.5px !important;
-        font-weight: 600 !important;
+        font-weight: 700 !important;
         min-height: 28px !important;
+    }}
+    div[data-testid="stPopover"] > button p {{
+        color: #111827 !important;
+        font-weight: 700 !important;
     }}
     div.stButton > button[kind="secondary"]:hover,
     div[data-testid="stPopover"] > button:hover {{
@@ -134,19 +141,28 @@ st.markdown(
         font-weight: 700 !important;
         min-height: 28px !important;
     }}
+    div.stButton > button[kind="primary"] p {{
+        color: #ffffff !important;
+    }}
 
-    /* Expanders laterales con marca de agua del logo detrás */
-    div[data-testid="stExpander"] {{
+    /* Expanders laterales con marca de agua completa y sin bordes negros */
+    div[data-testid="stExpander"],
+    div[data-testid="stExpander"] > details,
+    div[data-testid="stExpanderDetails"] {{
         {_fondo_tablero_css}
-        border: 1px solid #bcbcbc !important;
+        border-color: #bcbcbc !important;
         border-radius: 2px !important;
         margin-bottom: 4px !important;
     }}
     div[data-testid="stExpander"] summary {{
-        background: linear-gradient(180deg, rgba(232,232,232,0.94) 0%, rgba(220,220,220,0.94) 100%) !important;
+        background: linear-gradient(180deg, #e8e8e8 0%, #dcdcdc 100%) !important;
         padding: 3px 8px !important;
         font-weight: 700 !important;
-        color: #1f1f1f !important;
+        color: #111827 !important;
+    }}
+    div[data-testid="stExpander"] summary p {{
+        color: #111827 !important;
+        font-weight: 700 !important;
     }}
 
     /* Tabla de Estadísticas transparente para dejar ver el logo detrás */
@@ -156,24 +172,16 @@ st.markdown(
         font-size: 11px;
         background: transparent;
     }}
-    .qgis-stats-table th {{
-        background-color: rgba(243, 243, 243, 0.85);
+    .qgis-stats-table td {{
+        background-color: rgba(255, 255, 255, 0.72);
         border: 1px solid #d4d4d4;
         padding: 2px 5px;
-        text-align: left;
-        font-weight: 600;
-        color: #333;
-    }}
-    .qgis-stats-table td {{
-        background-color: rgba(255, 255, 255, 0.70);
-        border: 1px solid #e2e2e2;
-        padding: 2px 5px;
-        color: #111;
+        color: #111827;
     }}
 
     /* Barra de estado inferior QGIS */
     .qgis-statusbar {{
-        background-color: rgba(240, 240, 240, 0.92);
+        background-color: rgba(240, 240, 240, 0.95);
         border: 1px solid #c4c4c4;
         padding: 3px 10px;
         margin-top: 2px;
@@ -181,7 +189,7 @@ st.markdown(
         justify-content: space-between;
         align-items: center;
         font-size: 11px;
-        color: #222;
+        color: #111827;
     }}
     .qgis-status-box {{
         background-color: #ffffff;
@@ -189,6 +197,7 @@ st.markdown(
         padding: 1px 6px;
         font-family: 'Consolas', monospace;
         font-size: 11px;
+        color: #111827;
     }}
     .qgis-epsg-badge {{
         background-color: #e4eef8;
@@ -541,6 +550,190 @@ def construir_segmentos_malla(palmas_lista, max_m=12.5):
                 segs.append(([coords[a, 1], coords[a, 0]], [coords[b, 1], coords[b, 0]], round(d, 1)))
     return segs
 
+# --- EXPORTACIÓN DE MAPA CON LEYENDA Y LOGO EN PDF ---
+def generar_pdf_mapa_qgis(lote_nombre, info_lote, palmas_lista):
+    geom_wgs = gpd.read_file(BytesIO(info_lote["geojson"].encode("utf-8"))).geometry.iloc[0]
+    minx, miny, maxx, maxy = geom_wgs.bounds
+    pad_x = (maxx - minx) * 0.15
+    pad_y = (maxy - miny) * 0.15
+    b_minx, b_miny, b_maxx, b_maxy = minx - pad_x, miny - pad_y, maxx + pad_x, maxy + pad_y
+
+    zoom = 18
+    x_min, y_max = _deg2num(b_miny, b_minx, zoom)
+    x_max, y_min = _deg2num(b_maxy, b_maxx, zoom)
+    if (x_max - x_min + 1) * (y_max - y_min + 1) > 49:
+        zoom = 17
+        x_min, y_max = _deg2num(b_miny, b_minx, zoom)
+        x_max, y_min = _deg2num(b_maxy, b_maxx, zoom)
+
+    cols, rows = x_max - x_min + 1, y_max - y_min + 1
+    lienzo = Image.new("RGB", (cols * 256, rows * 256), (25, 35, 30))
+    host_g = "mt1." + "google.com"
+    for ix, tx in enumerate(range(x_min, x_max + 1)):
+        for iy, ty in enumerate(range(y_min, y_max + 1)):
+            try:
+                r = requests.get(
+                    f"https://{host_g}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}",
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=6,
+                )
+                if r.status_code == 200:
+                    lienzo.paste(Image.open(BytesIO(r.content)).convert("RGB"), (ix * 256, iy * 256))
+            except Exception:
+                pass
+
+    lat_n, lon_w = _num2deg(x_min, y_min, zoom)
+    lat_s, lon_e = _num2deg(x_max + 1, y_max + 1, zoom)
+    w_img, h_img = lienzo.size
+
+    def wgs_a_px(lon, lat):
+        px = ((lon - lon_w) / (lon_e - lon_w)) * w_img
+        py = ((lat_n - lat) / (lat_n - lat_s)) * h_img
+        return px, py
+
+    draw = ImageDraw.Draw(lienzo)
+    polis = [geom_wgs] if geom_wgs.geom_type == "Polygon" else list(geom_wgs.geoms)
+    for poly in polis:
+        pts_px = [wgs_a_px(x, y) for x, y in poly.exterior.coords]
+        draw.line(pts_px, fill=(255, 30, 30), width=5)
+
+    radio_pt = max(4, int(w_img / 260))
+    for p in palmas_lista:
+        px, py = wgs_a_px(p["lon"], p["lat"])
+        color_rgb = {"Sana": (0, 230, 118), "Falla": (255, 23, 68), "Resiembra": (250, 204, 21)}.get(
+            p["estado"], (0, 230, 118)
+        )
+        draw.ellipse(
+            [px - radio_pt, py - radio_pt, px + radio_pt, py + radio_pt],
+            fill=color_rgb,
+            outline=(15, 15, 15),
+            width=1,
+        )
+
+    x0, y1 = wgs_a_px(b_minx, b_miny)
+    x1, y0 = wgs_a_px(b_maxx, b_maxy)
+    crop_box = (max(0, int(x0)), max(0, int(y0)), min(w_img, int(x1)), min(h_img, int(y1)))
+    mapa_recortado = lienzo.crop(crop_box)
+
+    tmp_mapa = os.path.join(tempfile.gettempdir(), "qgis_mapa_export.jpg")
+    mapa_recortado.save(tmp_mapa, format="JPEG", quality=92)
+
+    pdf = FPDF(orientation="L", unit="mm", format="Letter")
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
+
+    pdf.set_draw_color(40, 40, 40)
+    pdf.set_line_width(0.6)
+    pdf.rect(8, 8, 263, 200)
+
+    ruta_logo = obtener_ruta_logo()
+    if ruta_logo:
+        pdf.image(ruta_logo, x=11, y=10, w=20)
+
+    pdf.set_xy(34, 11)
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(160, 6, "ING. ANDRUX PORRAS - AUDITORIA SATELITAL DE PALMA DE ACEITE", ln=True)
+
+    pdf.set_x(34)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.set_text_color(60, 60, 60)
+    fecha_hoy = datetime.now().strftime("%d/%m/%Y %H:%M")
+    pdf.cell(160, 5, f"Lote: {lote_nombre} | Proyeccion: REGVEN UTM Zona 19N (EPSG:2202) | Fecha: {fecha_hoy}", ln=True)
+    pdf.line(8, 31, 271, 31)
+
+    pdf.rect(11, 34, 178, 170)
+    pdf.image(tmp_mapa, x=11.5, y=34.5, w=177, h=169)
+
+    pdf.set_fill_color(255, 255, 255)
+    pdf.rect(177, 36, 10, 14, style="FD")
+    pdf.set_xy(177, 37)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_text_color(0, 0, 0)
+    pdf.cell(10, 5, "N", align="C", ln=True)
+    pdf.set_x(177)
+    pdf.cell(10, 5, "^", align="C")
+
+    x_panel = 192
+    w_panel = 76
+
+    pdf.set_fill_color(242, 244, 248)
+    pdf.rect(x_panel, 34, w_panel, 44, style="FD")
+    pdf.set_xy(x_panel + 2, 35)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(w_panel - 4, 5, "LEYENDA CARTOGRAFICA", ln=True)
+
+    sanas = len([p for p in palmas_lista if p["estado"] == "Sana"])
+    fallas = len([p for p in palmas_lista if p["estado"] == "Falla"])
+    resiembras = len([p for p in palmas_lista if p["estado"] == "Resiembra"])
+    total_pos = len(palmas_lista)
+    pct_falla = round((fallas / total_pos) * 100, 1) if total_pos > 0 else 0.0
+    ha_act = info_lote.get("ha", round(total_pos / 143.0, 2))
+    perim_act = info_lote.get("perimetro_m", 0.0)
+    densidad = round((sanas + resiembras) / ha_act, 1) if ha_act > 0 else 0.0
+
+    items_leyenda = [
+        ((255, 30, 30), f"Poligono Lote {lote_nombre} ({ha_act} ha)"),
+        ((0, 230, 118), f"Palma Sana ({sanas:,})"),
+        ((255, 23, 68), f"Falla / Punto Vacio ({fallas:,})"),
+        ((250, 204, 21), f"Resiembra ({resiembras:,})"),
+    ]
+    y_ley = 42
+    for rgb, texto_ley in items_leyenda:
+        pdf.set_fill_color(*rgb)
+        pdf.rect(x_panel + 4, y_ley + 1, 4, 4, style="FD")
+        pdf.set_xy(x_panel + 10, y_ley)
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(w_panel - 12, 5.5, texto_ley)
+        y_ley += 7.5
+
+    pdf.set_fill_color(255, 255, 255)
+    pdf.rect(x_panel, 81, w_panel, 50, style="FD")
+    pdf.set_xy(x_panel + 2, 82)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(w_panel - 4, 5, "RESUMEN TECNICO (EPSG:2202)", ln=True)
+
+    filas_stats = [
+        ("Area Neta:", f"{ha_act} ha"),
+        ("Perimetro:", f"{perim_act} m"),
+        ("Posiciones Malla:", f"{total_pos:,}"),
+        ("Palmas Activas:", f"{sanas + resiembras:,} ({densidad} p/ha)"),
+        ("Porcentaje Falla:", f"{pct_falla} %"),
+        ("Centroide UTM:", f"E {info_lote.get('utm_x', 0)} | N {info_lote.get('utm_y', 0)}"),
+    ]
+    y_st = 89
+    for k_st, v_st in filas_stats:
+        pdf.set_xy(x_panel + 3, y_st)
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_text_color(60, 60, 60)
+        pdf.cell(32, 5, k_st)
+        pdf.set_font("Helvetica", "", 8)
+        pdf.set_text_color(10, 10, 10)
+        pdf.cell(40, 5, v_st)
+        y_st += 6.2
+
+    pdf.rect(x_panel, 134, w_panel, 70, style="FD")
+    pdf.set_xy(x_panel + 2, 135)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_text_color(185, 28, 28)
+    pdf.cell(w_panel - 4, 5, "FALLAS DETECTADAS POR LINEA", ln=True)
+
+    if palmas_lista:
+        df_f = pd.DataFrame(palmas_lista)
+        df_f = df_f[df_f["estado"] == "Falla"].groupby("linea").size().reset_index(name="Fallas")
+        y_fl = 142
+        pdf.set_font("Helvetica", "", 8)
+        pdf.set_text_color(30, 30, 30)
+        for _, row_f in df_f.head(11).iterrows():
+            pdf.set_xy(x_panel + 4, y_fl)
+            pdf.cell(w_panel - 8, 5, f"Linea {int(row_f['linea'])}: {int(row_f['Fallas'])} fallas")
+            y_fl += 5.2
+
+    return bytes(pdf.output())
+
 # --- INICIALIZACIÓN DE ESTADO ---
 if "init_ok" not in st.session_state:
     nube = cargar_nube()
@@ -573,8 +766,8 @@ if lotes_disponibles and lote_act not in lotes_disponibles:
     lote_act = lotes_disponibles[0]
 palmas_lote = [p for p in st.session_state.palmas if p["lote"] == lote_act]
 
-# --- 1. BARRA SUPERIOR COMPACTA (LOGO + MENÚS FLOTANTES POPOVER SIN EMPUJAR EL MAPA) ---
-top_logo, top_m1, top_m2, top_m3, top_m4, top_title = st.columns([1.45, 0.75, 0.75, 0.75, 0.85, 1.45])
+# --- 1. BARRA SUPERIOR COMPACTA (LOGO + MENÚS FLOTANTES POPOVER) ---
+top_logo, top_m1, top_m2, top_m3, top_m4, top_title = st.columns([1.45, 0.85, 0.80, 0.80, 0.85, 1.25])
 
 with top_logo:
     c_img, c_txt = st.columns([0.75, 2.25])
@@ -592,7 +785,7 @@ with top_logo:
             unsafe_allow_html=True,
         )
 
-# DESPLEGABLE SUPERIOR 1: PROYECTO & EXPORTAR
+# DESPLEGABLE SUPERIOR 1: PROYECTO & EXPORTAR (PDF + GEOJSON + CSV)
 with top_m1:
     with st.popover("📁 Proyecto", use_container_width=True):
         if st.button("🆕 Nuevo Proyecto", use_container_width=True):
@@ -603,6 +796,23 @@ with top_m1:
         if st.button("☁️ Guardar Nube GitHub", type="primary", use_container_width=True):
             if guardar_nube():
                 st.success(f"✅ Guardado ({st.session_state.ultima_sync})")
+
+        if lote_act in st.session_state.lotes_kml:
+            if st.button("🖨️ Preparar Plano PDF (QGIS)", use_container_width=True):
+                with st.spinner("Generando plano cartográfico PDF..."):
+                    st.session_state["pdf_listo"] = generar_pdf_mapa_qgis(
+                        lote_act, st.session_state.lotes_kml[lote_act], palmas_lote
+                    )
+            if st.session_state.get("pdf_listo"):
+                st.download_button(
+                    "📥 Descargar Plano PDF",
+                    data=st.session_state["pdf_listo"],
+                    file_name=f"Plano_QGIS_{lote_act}_EPSG2202.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                )
+
         if palmas_lote:
             df_out = pd.DataFrame(palmas_lote)
             gdf_utm_exp = gpd.GeoDataFrame(
@@ -623,7 +833,7 @@ with top_m1:
                 use_container_width=True,
             )
 
-# DESPLEGABLE SUPERIOR 2: CAPA (CARGAR KML / QGIS)
+# DESPLEGABLE SUPERIOR 2: CAPA
 with top_m2:
     with st.popover("🗂️ Capa", use_container_width=True):
         up_poly = st.file_uploader("Polígono (.kml / .geojson)", type=["kml", "geojson", "json"], key="up_poly")
@@ -679,7 +889,7 @@ with top_m3:
         st.session_state.ver_etiquetas = st.checkbox("🏷️ Etiquetas L-P", value=st.session_state.ver_etiquetas)
         st.session_state.ver_tabla_atributos = st.checkbox("📋 Tabla de Atributos", value=st.session_state.ver_tabla_atributos)
 
-# DESPLEGABLE SUPERIOR 4: VECTORIAL (LIMPIEZA)
+# DESPLEGABLE SUPERIOR 4: VECTORIAL
 with top_m4:
     with st.popover("📐 Vectorial", use_container_width=True):
         if st.button("🧹 Borrar Palmas del Lote", use_container_width=True):
@@ -693,15 +903,14 @@ with top_m4:
 with top_title:
     st.markdown(
         "<div style='text-align:right; padding-top:4px; color:#0b4f8a; font-size:11.5px; font-weight:700;'>"
-        "*AgroPalma Pro — QGIS Desktop (EPSG:2202)</div>",
+        "*AgroPalma Pro · EPSG:2202</div>",
         unsafe_allow_html=True,
     )
 
-# --- 2. DISTRIBUCIÓN PRINCIPAL EN UNA SOLA PANTALLA (DOCKS LATERALES DESPLEGABLES + MAPA) ---
+# --- 2. DISTRIBUCIÓN PRINCIPAL EN UNA SOLA PANTALLA ---
 col_docks, col_canvas = st.columns([1.05, 2.95])
 
 with col_docks:
-    # DOCK 1: CAPAS DEL PROYECTO
     with st.expander("🗂️ Capas del Proyecto", expanded=True):
         if lotes_disponibles:
             lote_act = st.selectbox("Lote activo:", lotes_disponibles, key="combo_lote_activo")
@@ -714,7 +923,6 @@ with col_docks:
         ver_poligonos = chk1.checkbox("☑️ Lotes KML", value=True)
         mostrar_todos_lotes = chk2.checkbox("☑️ Todos lotes", value=True)
 
-    # DOCK 2: MALLA 4 ANCLAS & CONTEO IA (DESPLEGABLE LATERAL PRINCIPAL)
     with st.expander(f"🕸️ Malla 4 Anclas ({len(st.session_state.anclas_4)}/4) & IA", expanded=True):
         if st.session_state.nuevo_punto is not None and len(st.session_state.anclas_4) < 4:
             lat_c, lon_c = st.session_state.nuevo_punto
@@ -777,7 +985,6 @@ with col_docks:
                     st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + res
                     st.rerun()
 
-    # DOCK 3: EDICIÓN MANUAL (DESPLEGABLE LATERAL)
     edit_abierto = (st.session_state.idx_seleccionado is not None) or (st.session_state.nuevo_punto is not None and len(palmas_lote) > 0)
     with st.expander("✏️ Edición Manual de Palmas", expanded=edit_abierto):
         if st.session_state.idx_seleccionado is not None and 0 <= st.session_state.idx_seleccionado < len(st.session_state.palmas):
@@ -822,7 +1029,6 @@ with col_docks:
         else:
             st.caption("Toca una palma o claro en el mapa para editar.")
 
-    # DOCK 4: ESTADÍSTICAS DEL LOTE (DESPLEGABLE LATERAL)
     sanas = len([p for p in palmas_lote if p["estado"] == "Sana"])
     resiembras = len([p for p in palmas_lote if p["estado"] == "Resiembra"])
     fallas = len([p for p in palmas_lote if p["estado"] == "Falla"])
@@ -842,159 +1048,4 @@ with col_docks:
                     <tr><td>Área (EPSG:2202)</td><td><b>{ha_act} ha</b> ({perim_act} m)</td></tr>
                     <tr><td>Posiciones Malla</td><td>{total_pos:,}</td></tr>
                     <tr><td>Palmas Activas</td><td><b style="color:#15803d;">{sanas + resiembras:,}</b> ({densidad} p/ha)</td></tr>
-                    <tr><td>Fallas / Malas</td><td><b style="color:#dc2626;">{fallas:,} ({pct_falla}%)</b></td></tr>
-                    <tr><td>Resiembras</td><td><b style="color:#ca8a04;">{resiembras:,}</b></td></tr>
-                </tbody>
-            </table>
-            """,
-            unsafe_allow_html=True,
-        )
-
-# --- 3. LIENZO CENTRAL DEL MAPA (AJUSTADO A UNA SOLA PANTALLA) ---
-with col_canvas:
-    if lote_act in st.session_state.lotes_kml:
-        centro = [st.session_state.lotes_kml[lote_act]["lat"], st.session_state.lotes_kml[lote_act]["lon"]]
-    elif palmas_lote:
-        centro = [palmas_lote[0]["lat"], palmas_lote[0]["lon"]]
-    else:
-        centro = [8.9115, -71.6512]
-
-    utm_x_ref = info_lote.get("utm_x", 237011.0)
-    utm_y_ref = info_lote.get("utm_y", 994445.0)
-
-    m = folium.Map(location=centro, zoom_start=18, max_zoom=21, tiles=None)
-    host_sat = "mt1." + "google.com"
-    folium.TileLayer(
-        tiles=f"https://{host_sat}/vt/lyrs=s&x={{x}}&y={{y}}&z={{z}}",
-        attr="Google Satellite",
-        max_zoom=21,
-        max_native_zoom=18,
-    ).add_to(m)
-
-    LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
-
-    if ver_poligonos and st.session_state.lotes_kml:
-        lotes_a_dibujar = st.session_state.lotes_kml.items() if mostrar_todos_lotes else [(lote_act, info_lote)]
-        for nom_l, datos_l in lotes_a_dibujar:
-            if not datos_l:
-                continue
-            es_activo = (nom_l == lote_act)
-            geo_layer = folium.GeoJson(
-                datos_l["geojson"],
-                interactive=False,
-                style_function=lambda _, act=es_activo: {
-                    "color": "#ff1e1e" if act else "#b91c1c",
-                    "weight": 2.6 if act else 1.5,
-                    "fillColor": "#ff1e1e",
-                    "fillOpacity": 0.03 if act else 0.0,
-                },
-            ).add_to(m)
-            if es_activo and not st.session_state.anclas_4 and st.session_state.nuevo_punto is None:
-                m.fit_bounds(geo_layer.get_bounds())
-
-    if st.session_state.ver_malla and 3 <= len(palmas_lote) <= 2500:
-        for p1, p2, _ in construir_segmentos_malla(palmas_lote, max_m=12.5):
-            folium.PolyLine([p1, p2], color="#38bdf8", weight=1, opacity=0.45, interactive=False).add_to(m)
-
-    if st.session_state.ver_nodos and palmas_lote:
-        for p in palmas_lote:
-            if st.session_state.solo_fallas and p["estado"] != "Falla":
-                continue
-            col_p = {"Sana": "#00e676", "Falla": "#ff1744", "Resiembra": "#facc15"}.get(p["estado"], "#00e676")
-            folium.CircleMarker(
-                location=[p["lat"], p["lon"]],
-                radius=4.5,
-                color="#111111",
-                weight=0.8,
-                fill=True,
-                fill_color=col_p,
-                fill_opacity=0.95,
-                tooltip=f"{p['id']} · {p['estado']}",
-            ).add_to(m)
-            if st.session_state.ver_etiquetas:
-                folium.Marker(
-                    location=[p["lat"], p["lon"]],
-                    icon=folium.DivIcon(
-                        html=f"<div style='font-size:9px; color:#fff; text-shadow:1px 1px 2px #000;'>{p['id']}</div>"
-                    ),
-                ).add_to(m)
-
-    for idx_a, (alat, alon) in enumerate(st.session_state.anclas_4, start=1):
-        folium.CircleMarker(
-            location=[alat, alon],
-            radius=7,
-            color="#7c3aed",
-            weight=2.5,
-            fill=True,
-            fill_color="#ffffff",
-            fill_opacity=1.0,
-            tooltip=f"Ancla #{idx_a}",
-        ).add_to(m)
-
-    if st.session_state.nuevo_punto is not None:
-        nlat, nlon = st.session_state.nuevo_punto
-        folium.CircleMarker(location=[nlat, nlon], radius=11, color="#facc15", weight=2, fill=False, interactive=False).add_to(m)
-        folium.CircleMarker(
-            location=[nlat, nlon],
-            radius=2.5,
-            color="#ff1744",
-            weight=2,
-            fill=True,
-            fill_color="#ff1744",
-            fill_opacity=1.0,
-            tooltip="Punto seleccionado",
-        ).add_to(m)
-
-    res_mapa = st_folium(m, height=580, use_container_width=True, key="qgis_map_canvas")
-
-    if res_mapa and res_mapa.get("last_clicked"):
-        clic = res_mapa["last_clicked"]
-        coord_clic = (clic["lat"], clic["lng"])
-        if coord_clic != st.session_state.ultimo_clic:
-            st.session_state.ultimo_clic = coord_clic
-            if len(st.session_state.anclas_4) < 4 and len(palmas_lote) == 0:
-                st.session_state.nuevo_punto = coord_clic
-                st.session_state.idx_seleccionado = None
-            else:
-                mejor_idx = None
-                mejor_dist = 0.000032
-                for i, p in enumerate(st.session_state.palmas):
-                    if p["lote"] != lote_act:
-                        continue
-                    d_deg = math.hypot(p["lat"] - coord_clic[0], p["lon"] - coord_clic[1])
-                    if d_deg < mejor_dist:
-                        mejor_dist = d_deg
-                        mejor_idx = i
-                if mejor_idx is not None:
-                    st.session_state.idx_seleccionado = mejor_idx
-                    st.session_state.nuevo_punto = None
-                else:
-                    st.session_state.nuevo_punto = coord_clic
-                    st.session_state.idx_seleccionado = None
-            st.rerun()
-
-# --- 4. TABLA DE ATRIBUTOS OPCIONAL (DESDE DESPLEGABLE VER) ---
-if st.session_state.ver_tabla_atributos and palmas_lote:
-    st.dataframe(pd.DataFrame(palmas_lote), use_container_width=True, height=180)
-
-# --- 5. BARRA DE ESTADO INFERIOR QGIS (SIEMPRE VISIBLE EN PANTALLA) ---
-if st.session_state.nuevo_punto is not None:
-    pt_st = gpd.GeoSeries([Point(st.session_state.nuevo_punto[1], st.session_state.nuevo_punto[0])], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
-    coord_texto = f"{pt_st.x:.1f}  {pt_st.y:.1f}"
-else:
-    coord_texto = f"{utm_x_ref:.1f}  {utm_y_ref:.1f}"
-
-st.markdown(
-    f"""
-    <div class="qgis-statusbar">
-        <span>🔍 Ing. Andrux Porras · <b>{lote_act}</b></span>
-        <span>Coordenada <span class="qgis-status-box">{coord_texto}</span></span>
-        <span>Escala <span class="qgis-status-box">1:2,257</span></span>
-        <span>Amplificador <span class="qgis-status-box">100%</span></span>
-        <span>Rotación <span class="qgis-status-box">0,0 °</span></span>
-        <span>☑️ Representar</span>
-        <span class="qgis-epsg-badge">🌐 EPSG:2202</span>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+                    <tr><td>Fallas / Malas</td>
