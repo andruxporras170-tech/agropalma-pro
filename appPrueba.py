@@ -41,16 +41,32 @@ if os.path.exists("logo_agropalma.png"):
         pass
 
 # =========================================================
-# 2. CONEXIÓN CON GOOGLE EARTH ENGINE (ee-andruxporras170)
+# 2. CONEXIÓN BLINDADA CON GOOGLE EARTH ENGINE (ee-andruxporras170)
 # =========================================================
 @st.cache_resource
 def conectar_gee():
     if "gee_json" not in st.secrets:
-        return False
-    info = json.loads(st.secrets["gee_json"])
-    creds = ee.ServiceAccountCredentials(info["client_email"], key_data=st.secrets["gee_json"])
-    ee.Initialize(creds, project="ee-andruxporras170")
-    return True
+        return False, "Falta la variable 'gee_json' en Streamlit Secrets."
+
+    val = st.secrets["gee_json"]
+    try:
+        if isinstance(val, str):
+            raw = val.strip()
+            try:
+                info = json.loads(raw)
+            except Exception:
+                info = json.loads(raw, strict=False)
+        else:
+            info = dict(val)
+
+        if "private_key" in info:
+            info["private_key"] = info["private_key"].replace("\\n", "\n")
+
+        creds = ee.ServiceAccountCredentials(info["client_email"], key_data=json.dumps(info))
+        ee.Initialize(creds, project="ee-andruxporras170")
+        return True, "OK"
+    except Exception as e:
+        return False, f"Error leyendo gee_json: {e}"
 
 @st.cache_resource
 def cargar_modelo_local(ruta_subida=None):
@@ -245,7 +261,6 @@ def detectar_por_bloques_yolo(model, imagen_rgb, esquinas_utm, tile_size=256, ov
 # =========================================================
 @st.cache_data(show_spinner="Descargando modelo digital de elevación (Altimetría 30m)...")
 def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
-    # Opción 1 (2 segundos para todo el lote): OpenTopography DEM COP30 con API Key
     if api_key.strip():
         try:
             margen = 0.002
@@ -274,7 +289,6 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
         except Exception:
             pass
 
-    # Opción 2 (Respaldo público sin clave): OpenTopoData SRTM30m
     elevaciones = []
     url = "https://opentopodata.org"
     for i in range(0, len(lats), 100):
@@ -297,8 +311,10 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
 # =========================================================
 st.title("🌴 AgroPalma Pro — Auditoría Satelital 2026 (GEE + YOLOv8 + Altimetría)")
 
-if not conectar_gee():
-    st.error("⚠️ Falta configurar `gee_json` en Streamlit Secrets con tu archivo JSON de `ee-andruxporras170`.")
+gee_ok, gee_msg = conectar_gee()
+if not gee_ok:
+    st.error(f"⚠️ {gee_msg}")
+    st.info("Revisa en **Ambientaciones > Secretos** que `gee_json` esté pegado completo entre comillas simples triples `'''` y luego dale a **Reinicio**.")
     st.stop()
 
 with st.sidebar:
