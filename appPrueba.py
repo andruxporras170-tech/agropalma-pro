@@ -47,7 +47,7 @@ st.markdown(
     header[data-testid="stHeader"] { background: transparent; height: 0px; }
     .block-container { padding: 0.45rem 0.7rem; max-width: 100%; }
 
-    /* Cursor tipo mira milimétrica en todo el mapa Folium para marcar anclas con precisión */
+    /* Cursor tipo mira milimétrica en todo el mapa Folium */
     .folium-map, .leaflet-container, .leaflet-grab {
         cursor: crosshair !important;
     }
@@ -463,8 +463,6 @@ def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=8.82, angulo_deg=11
                 )
             linea += 1
     return puntos
-
-
 def _deg2num(lat_deg, lon_deg, zoom):
     lat_rad = math.radians(lat_deg)
     n = 2.0 ** zoom
@@ -1094,7 +1092,6 @@ with col_visor:
 
     m = folium.Map(location=[lat_ref, lon_ref], zoom_start=18, max_zoom=22, tiles=None)
 
-    # Capa activa seleccionada
     folium.TileLayer(
         tiles=capas_sat[capa_sat_sel],
         attr="Google / Esri Wayback",
@@ -1104,7 +1101,6 @@ with col_visor:
         show=True,
     ).add_to(m)
 
-    # Todas las capas históricas 2018 - 2026 en el menú desplegable superior derecho del mapa
     for nombre_c, url_c in capas_sat.items():
         if nombre_c == capa_sat_sel:
             continue
@@ -1119,7 +1115,6 @@ with col_visor:
 
     LocateControl(auto_start=False, flyTo=True, strings={"title": "Prender GPS en vivo"}).add_to(m)
 
-    # Polígono cian estilo Vita Campo
     if lote_act in st.session_state.lotes_kml:
         folium.GeoJson(
             st.session_state.lotes_kml[lote_act]["geojson"],
@@ -1129,3 +1124,125 @@ with col_visor:
                 "weight": 3,
                 "fillColor": "#2dd4bf",
                 "fillOpacity": 0.05,
+            },
+        ).add_to(m)
+
+    if st.session_state.mostrar_malla and 3 <= len(palmas_lote) <= 2500:
+        fg_malla = folium.FeatureGroup(name="Malla Tresbolillo", show=True)
+        for p1, p2, _ in construir_segmentos_malla(palmas_lote, max_m=12.5):
+            folium.PolyLine([p1, p2], color="#38bdf8", weight=1, opacity=0.35).add_to(fg_malla)
+        fg_malla.add_to(m)
+
+    fg_palmas = folium.FeatureGroup(name="Palmas Auditadas", show=True)
+    elevs_validas = [p["elevacion_m"] for p in palmas_lote if p.get("elevacion_m") is not None]
+    e_min = min(elevs_validas) if elevs_validas else 0.0
+    e_max = max(elevs_validas) if elevs_validas else 1.0
+
+    for p in palmas_lote:
+        if st.session_state.capa_visual == "Vigor GLI":
+            gli = p.get("indice_gli", 0.0)
+            col_p = "#00e676" if gli > 0.12 else ("#ffea00" if gli > 0.05 else "#ff1744")
+        elif st.session_state.capa_visual == "Altimetría DEM":
+            el = p.get("elevacion_m")
+            if el is None:
+                col_p = "#94a3b8"
+            else:
+                ratio = (el - e_min) / max(0.1, (e_max - e_min))
+                col_p = "#38bdf8" if ratio < 0.30 else ("#4ade80" if ratio < 0.70 else "#f97316")
+        else:
+            col_p = {"Sana": "#ffffff", "Falla": "#ff1744", "Resiembra": "#facc15"}.get(p["estado"], "#ffffff")
+
+        tip = f"{p['id']} | {p['estado']} | GLI: {p['indice_gli']} | Cota: {p['elevacion_m']}m"
+        folium.CircleMarker(
+            location=[p["lat"], p["lon"]],
+            radius=4.0,
+            color="#0b0e17",
+            weight=0.8,
+            fill=True,
+            fill_color=col_p,
+            fill_opacity=0.95,
+            tooltip=tip,
+        ).add_to(fg_palmas)
+    fg_palmas.add_to(m)
+
+    for idx_a, (alat, alon) in enumerate(st.session_state.anclas_4, start=1):
+        folium.CircleMarker(
+            location=[alat, alon],
+            radius=7,
+            color="#a855f7",
+            weight=2.5,
+            fill=True,
+            fill_color="#ffffff",
+            fill_opacity=1.0,
+            tooltip=f"Ancla #{idx_a}",
+        ).add_to(m)
+
+    if st.session_state.nuevo_punto is not None:
+        nlat, nlon = st.session_state.nuevo_punto
+        folium.CircleMarker(
+            location=[nlat, nlon],
+            radius=11,
+            color="#2dd4bf",
+            weight=1.5,
+            fill=False,
+        ).add_to(m)
+        folium.CircleMarker(
+            location=[nlat, nlon],
+            radius=2.5,
+            color="#ff1744",
+            weight=2,
+            fill=True,
+            fill_color="#ff1744",
+            fill_opacity=1.0,
+            tooltip="Centro exacto seleccionado",
+        ).add_to(m)
+
+    folium.LayerControl(collapsed=True, position="topright").add_to(m)
+    res_mapa = st_folium(m, height=720, use_container_width=True, key="visor_vita_hud")
+
+    if res_mapa and res_mapa.get("last_clicked"):
+        clic = res_mapa["last_clicked"]
+        coord_clic = (clic["lat"], clic["lng"])
+        if coord_clic != st.session_state.ultimo_clic:
+            st.session_state.ultimo_clic = coord_clic
+            if len(st.session_state.anclas_4) < 4 and len(palmas_lote) == 0:
+                st.session_state.nuevo_punto = coord_clic
+                st.session_state.idx_seleccionado = None
+            else:
+                mejor_idx = None
+                mejor_dist = 0.000032
+                for i, p in enumerate(st.session_state.palmas):
+                    if p["lote"] != lote_act:
+                        continue
+                    d_deg = math.hypot(p["lat"] - coord_clic[0], p["lon"] - coord_clic[1])
+                    if d_deg < mejor_dist:
+                        mejor_dist = d_deg
+                        mejor_idx = i
+                if mejor_idx is not None:
+                    st.session_state.idx_seleccionado = mejor_idx
+                    st.session_state.nuevo_punto = None
+                else:
+                    st.session_state.nuevo_punto = coord_clic
+                    st.session_state.idx_seleccionado = None
+            st.rerun()
+
+# --- 10. BARRA LATERAL DERECHA DE HERRAMIENTAS DE CAMPO ---
+with col_bar:
+    st.markdown(
+        f"""
+        <div class="vita-right-bar">
+            <div class="vita-tool-item">⌖<br><b>GPS</b></div>
+            <div class="vita-tool-item">〰️<br><b>Track</b></div>
+            <div class="vita-tool-item">✏️<br><b>Editar</b></div>
+            <hr style="border-color:#2e2959; margin:8px 0;">
+            <div class="vita-tool-item">
+                <b style="font-size:14px; color:#fff;">{temp_act}°</b><br>
+                <span style="font-size:10px; color:#94a3b8;">{tmin_act}-{tmax_act}°</span><br>
+                <span style="color:#38bdf8;">💧{hum_act}%</span>
+            </div>
+            <hr style="border-color:#2e2959; margin:8px 0;">
+            <div class="vita-tool-item">🌴<br><b>Palmas</b><br><span style="color:#4ade80; font-weight:800;">{sanas + resiembras}</span></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
