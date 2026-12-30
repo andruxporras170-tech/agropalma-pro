@@ -16,3 +16,4 @@ planetary-computer
 rasterio
 ultralytics
 opencv-python-headless
+earthengine-api
