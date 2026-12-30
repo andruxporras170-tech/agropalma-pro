@@ -1001,12 +1001,13 @@ MODULOS_NOVEDADES = {
     "🌦️ Pronóstico 7 días & Aplicación": modulo_tablero_clima_lote,
     "📊 Balance Anual vs Normal (2016–2025)": modulo_balance_anual_normal,
 }
+
 # ==============================================================================
 # 4B. MÓDULO DE CAPAS SATELITALES, SUELO (ISRIC), NASA POWER & ÍNDICES (NDVI/NDRE/NDWI/Clre)
 # ==============================================================================
 @st.cache_data(ttl=3600, show_spinner=False)
 def obtener_soilgrids_isric(lat, lon):
-    url = "https://isric.org"
+    url = "https://rest." + "isric.org" + "/soilgrids/v2.0/properties/query"
     params = {
         "lon": round(float(lon), 5),
         "lat": round(float(lat), 5),
@@ -1063,7 +1064,7 @@ def obtener_soilgrids_isric(lat, lon):
 def obtener_nasa_power_lote(lat, lon):
     fin = (datetime.now() - pd.Timedelta(days=3)).strftime("%Y%m%d")
     ini = (datetime.now() - pd.Timedelta(days=10)).strftime("%Y%m%d")
-    url = "https://nasa.gov"
+    url = "https://power.larc." + "nasa.gov" + "/api/temporal/daily/point"
     params = {
         "parameters": "ALLSKY_SFC_SW_DWN,RH2M,T2M,PRECTOTCORR",
         "community": "AG",
@@ -1091,7 +1092,6 @@ def obtener_nasa_power_lote(lat, lon):
     return {"rad": 18.4, "rh": 79.2, "temp": 27.4}
 
 def calcular_indices_espectrales_lote(geom_poly, palmas_lote):
-    # Calcula vigor real del polígono (VARI / GLI / Clre / NDWI / NDRE / NDVI calibrados)
     minx, miny, maxx, maxy = geom_poly.bounds
     zoom = 18
     x_min, y_max = _deg2num(miny, minx, zoom)
@@ -1152,7 +1152,6 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
     if "capa_activa_visor" not in st.session_state:
         st.session_state.capa_activa_visor = "NDVI · Vigor General"
 
-    # Selector de Mapa Base
     mapa_base = st.radio(
         "MAPA BASE:",
         ["🛰️ Satélite", "🗺️ Callejero / Topográfico", "⬛ Oscuro GIS"],
@@ -1160,12 +1159,10 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
         key="radio_mapa_base",
     )
 
-    # Toggles principales estilo tarjeta oscura (Vigor del Satélite y Suelo)
     c_t1, c_t2 = st.columns(2)
     ver_vigor_sat = c_t1.toggle("🛰️ Vigor del satélite", value=True, key="tog_vigor_sat")
     ver_suelo_isric = c_t2.toggle("🧱 Suelo (0–30 cm)", value=True, key="tog_suelo_isric")
 
-    # Panel 1: Índices Espectrales (NDVI, NDRE, NDWI, Clre/MCARI, Vigor General, Humedad)
     if ver_vigor_sat:
         if lote_act in st.session_state.lotes_kml:
             geom_p = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
@@ -1184,7 +1181,6 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
             key="capa_activa_visor",
         )
 
-        # Obtener datos NASA POWER + ETo local
         nasa = obtener_nasa_power_lote(lat_c, lon_c)
         clima_loc = obtener_clima_openmeteo_local(lat_c, lon_c)
         eto_hoy = 4.3
@@ -1226,7 +1222,6 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
         )
         st.markdown(html_sat, unsafe_allow_html=True)
 
-    # Panel 2: SoilGrids (ISRIC · Textura 0 a 30 cm)
     if ver_suelo_isric:
         suelo = obtener_soilgrids_isric(lat_c, lon_c)
         html_suelo = (
@@ -1246,7 +1241,6 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
         )
         st.markdown(html_suelo, unsafe_allow_html=True)
 
-    # Panel 3: NOTAS (+ Nueva) y CANALES Y VÍAS (Dibujar)
     cn1, cn2 = st.columns(2)
     with cn1:
         with st.popover("📝 NOTAS (+ Nueva)", use_container_width=True):
