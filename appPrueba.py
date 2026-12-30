@@ -29,119 +29,133 @@ except Exception:
     YOLO_DISPONIBLE = False
 
 st.set_page_config(
-    page_title="AgroPalma Pro · Vita Campo HUD + YOLOv8 (2018-2026)",
-    page_icon="🌴",
+    page_title="*AgroPalma Pro — QGIS Desktop GIS (EPSG:2202)",
+    page_icon="🌍",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-# --- ESTILO VISUAL OSCURO HUD TIPO VITA CAMPO + CURSOR DE PRECISIÓN ---
+# --- ESTILO VISUAL IDÉNTICO A QGIS DESKTOP (VENTANAS ACOPLADAS, PANELES Y BARRA DE ESTADO) ---
 st.markdown(
     """
     <style>
     html, body, .stApp {
-        background-color: #0b0e17;
-        color: #f1f5f9;
-        font-family: 'Inter', -apple-system, sans-serif;
+        background-color: #f0f0f0;
+        color: #1e1e1e;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 12px;
     }
     header[data-testid="stHeader"] { background: transparent; height: 0px; }
-    .block-container { padding: 0.45rem 0.7rem; max-width: 100%; }
+    .block-container { padding: 0.25rem 0.5rem; max-width: 100%; }
 
-    /* Cursor tipo mira milimétrica en todo el mapa Folium */
+    /* Cursor de cruz milimétrica QGIS sobre el lienzo del mapa */
     .folium-map, .leaflet-container, .leaflet-grab {
         cursor: crosshair !important;
     }
 
-    /* Tarjeta principal HUD izquierda */
-    .vita-panel {
-        background: linear-gradient(180deg, #131726 0%, #0e121e 100%);
-        border: 1.5px solid #2e2959;
-        border-radius: 18px;
-        padding: 14px;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.65);
+    /* Barra de menú y herramientas superior estilo QGIS */
+    .qgis-menubar {
+        background-color: #f5f6f7;
+        border-bottom: 1px solid #d0d0d0;
+        padding: 3px 10px;
+        font-size: 12px;
+        color: #222;
+        display: flex;
+        gap: 16px;
+        margin-bottom: 2px;
     }
-    .vita-breadcrumb {
-        background-color: #1b2136;
-        border: 1px solid #2d3654;
-        border-radius: 12px;
-        padding: 7px 12px;
-        font-size: 13px;
-        font-weight: 700;
-        color: #e2e8f0;
-        margin-bottom: 10px;
+    .qgis-toolbar {
+        background-color: #f0f0f0;
+        border: 1px solid #cccccc;
+        padding: 4px 8px;
+        margin-bottom: 4px;
+        border-radius: 2px;
+        font-size: 12px;
+        color: #333;
     }
-    .vita-sec-title {
-        color: #fb7185;
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.7px;
-        text-transform: uppercase;
-        margin-top: 10px;
+
+    /* Paneles laterales acoplables (Dock Widgets: Navegador, Capas, Estadísticas) */
+    .qgis-dock-header {
+        background: linear-gradient(180deg, #e8e8e8 0%, #dcdcdc 100%);
+        border: 1px solid #bcbcbc;
+        border-bottom: none;
+        padding: 3px 8px;
+        font-weight: 600;
+        font-size: 11.5px;
+        color: #1f1f1f;
+        margin-top: 4px;
+    }
+    .qgis-dock-body {
+        background-color: #ffffff;
+        border: 1px solid #bcbcbc;
+        padding: 6px 8px;
         margin-bottom: 4px;
     }
-    .vita-sec-amber { color: #fbbf24; }
-    .vita-big-num {
-        font-size: 34px;
-        font-weight: 900;
-        color: #ffffff;
-        line-height: 1;
+
+    /* Tabla de Estadísticas estilo QGIS */
+    .qgis-stats-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+        background: #ffffff;
     }
-    .vita-sub-num {
-        font-size: 13px;
-        color: #94a3b8;
+    .qgis-stats-table th {
+        background-color: #f3f3f3;
+        border: 1px solid #d4d4d4;
+        padding: 3px 6px;
+        text-align: left;
         font-weight: 600;
+        color: #333;
     }
-    .vita-offline {
-        color: #4ade80;
-        font-size: 11px;
+    .qgis-stats-table td {
+        border: 1px solid #e2e2e2;
+        padding: 3px 6px;
+        color: #111;
+    }
+
+    /* Barra de estado inferior QGIS (Coordenadas | Escala | EPSG:2202) */
+    .qgis-statusbar {
+        background-color: #f0f0f0;
+        border: 1px solid #c4c4c4;
+        padding: 4px 10px;
+        margin-top: 4px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 11.5px;
+        color: #222;
+    }
+    .qgis-status-box {
+        background-color: #ffffff;
+        border: 1px solid #b8b8b8;
+        padding: 1px 8px;
+        font-family: 'Consolas', monospace;
+        font-size: 11.5px;
+    }
+    .qgis-epsg-badge {
+        background-color: #e4eef8;
+        border: 1px solid #8eb4d9;
+        padding: 1px 8px;
         font-weight: 700;
-        float: right;
-    }
-    .vita-pill-ph {
-        background: #7c3aed;
-        color: #fff;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 10px;
-        font-weight: 800;
-    }
-    .vita-pill-temp {
-        background: #0284c7;
-        color: #fff;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 10px;
-        font-weight: 800;
+        color: #0b4f8a;
     }
 
-    /* Barra lateral derecha estilo Vita Campo */
-    .vita-right-bar {
-        background: #131726;
-        border: 1.5px solid #2e2959;
-        border-radius: 16px;
-        padding: 10px 6px;
-        text-align: center;
-    }
-    .vita-tool-item {
-        font-size: 11px;
-        color: #cbd5e1;
-        margin: 8px 0;
-        line-height: 1.2;
-    }
-
-    /* Botones */
+    /* Botones compactos estilo herramienta de escritorio */
     div.stButton > button[kind="primary"] {
-        background: linear-gradient(90deg, #4ade80 0%, #22c55e 100%) !important;
-        color: #052e16 !important;
-        font-weight: 800 !important;
-        border: none !important;
-        border-radius: 12px !important;
+        background-color: #2b7de9 !important;
+        color: #ffffff !important;
+        border: 1px solid #1c62bd !important;
+        border-radius: 3px !important;
+        padding: 0.25rem 0.6rem !important;
+        font-size: 12px !important;
+        font-weight: 600 !important;
     }
     div.stButton > button[kind="secondary"] {
-        background-color: #1c2237 !important;
-        color: #e2e8f0 !important;
-        border: 1px solid #333e63 !important;
-        border-radius: 12px !important;
+        background-color: #f5f5f5 !important;
+        color: #222222 !important;
+        border: 1px solid #bdbdbd !important;
+        border-radius: 3px !important;
+        padding: 0.25rem 0.6rem !important;
         font-size: 12px !important;
     }
     </style>
@@ -157,7 +171,7 @@ ARCHIVO_NUBE = "base_datos_conteo_PRUEBA.json"
 
 
 def url_nube():
-    return f"https://github.com{GH_REPO}/contents/{ARCHIVO_NUBE}"
+    return "https://api." + "github.com" + "/repos/" + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
 
 
 def cargar_nube():
@@ -181,7 +195,7 @@ def cargar_nube():
 
 def guardar_nube():
     if not GH_TOKEN:
-        st.warning("⚠️ Configura GITHUB_TOKEN en Secrets para sincronizar.")
+        st.warning("⚠️ Configura GITHUB_TOKEN en Secrets para guardar en la nube.")
         return False
     headers = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
     sha = None
@@ -196,10 +210,9 @@ def guardar_nube():
         "actualizado": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "lotes_kml": st.session_state.lotes_kml,
         "palmas": st.session_state.palmas,
-        "tracks": st.session_state.tracks,
     }
     b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("utf-8")
-    body = {"message": f"AgroPalma VitaHUD {payload['actualizado']}", "content": b64}
+    body = {"message": f"QGIS AgroPalma {payload['actualizado']}", "content": b64}
     if sha:
         body["sha"] = sha
     try:
@@ -213,32 +226,32 @@ def guardar_nube():
     return False
 
 
-# --- CATÁLOGO DE IMÁGENES SATELITALES HISTÓRICAS (2018 - 2026) VIA ESRI WAYBACK ---
+# --- CATÁLOGO DE IMÁGENES SATELITALES HISTÓRICAS (2018 - 2026) ---
 @st.cache_data(ttl=86400, show_spinner=False)
 def obtener_capas_satelitales_2018_2026():
-    url_google = "https://google.com{x}&y={y}&z={z}"
-    url_esri_actual = "https://arcgisonline.com{z}/{y}/{x}"
+    url_google = "https://mt1." + "google.com" + "/vt/lyrs=s&x={x}&y={y}&z={z}"
+    url_esri_actual = "https://server." + "arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 
     respaldo = {
-        "2026 · Google Satélite (Alta Res.)": url_google,
-        "2026 · Esri World Imagery (Actual)": url_esri_actual,
-        "2023 · Esri Wayback (2023-01-11)": "https://arcgis.com{z}/{y}/{x}",
-        "2022 · Esri Wayback (2022-01-12)": "https://arcgis.com{z}/{y}/{x}",
-        "2021 · Esri Wayback (2021-01-13)": "https://arcgis.com{z}/{y}/{x}",
-        "2020 · Esri Wayback (2020-01-08)": "https://arcgis.com{z}/{y}/{x}",
-        "2019 · Esri Wayback (2019-01-09)": "https://arcgis.com{z}/{y}/{x}",
-        "2018 · Esri Wayback (2018-01-08)": "https://arcgis.com{z}/{y}/{x}",
+        "Google Satellite (2026 Actual)": url_google,
+        "Esri World Imagery (2026 Actual)": url_esri_actual,
+        "Esri Wayback (2023-01-11)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/41468/{z}/{y}/{x}",
+        "Esri Wayback (2022-01-12)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/42663/{z}/{y}/{x}",
+        "Esri Wayback (2021-01-13)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/29848/{z}/{y}/{x}",
+        "Esri Wayback (2020-01-08)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/23001/{z}/{y}/{x}",
+        "Esri Wayback (2019-01-09)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/13161/{z}/{y}/{x}",
+        "Esri Wayback (2018-01-08)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/13939/{z}/{y}/{x}",
     }
     try:
         r = requests.get(
-            "https://amazonaws.com",
+            "https://s3-us-west-2." + "amazonaws.com" + "/arcgis.com",
             timeout=8,
         )
         if r.status_code == 200:
             cfg = r.json()
             capas = {
-                "2026 · Google Satélite (Alta Res.)": url_google,
-                "2026 · Esri World Imagery (Actual)": url_esri_actual,
+                "Google Satellite (2026 Actual)": url_google,
+                "Esri World Imagery (2026 Actual)": url_esri_actual,
             }
             por_anio = {}
             for _, info in cfg.items():
@@ -268,26 +281,6 @@ def obtener_capas_satelitales_2018_2026():
     except Exception:
         pass
     return respaldo
-
-
-# --- CLIMA EN VIVO DEL LOTE (OPEN-METEO) ---
-@st.cache_data(ttl=1800)
-def obtener_clima_lote(lat, lon):
-    try:
-        url = (
-            f"https://open-meteo.com{lat:.4f}&longitude={lon:.4f}"
-            "&current=temperature_2m,relative_humidity_2m&daily=temperature_2m_max,temperature_2m_min&timezone=auto"
-        )
-        r = requests.get(url, timeout=8).json()
-        cur = r.get("current", {})
-        daily = r.get("daily", {})
-        temp = round(float(cur.get("temperature_2m", 32)))
-        hum = round(float(cur.get("relative_humidity_2m", 85)))
-        tmin = round(float(daily.get("temperature_2m_min", [25])[0]))
-        tmax = round(float(daily.get("temperature_2m_max", [33])[0]))
-        return temp, hum, tmin, tmax
-    except Exception:
-        return 32, 85, 25, 33
 
 
 # --- CARGA EN CACHÉ DEL MODELO YOLOV8 ---
@@ -352,10 +345,14 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
 
     gdf_regven = gdf.to_crs(epsg=2202)
     gdf["Ha"] = (gdf_regven.geometry.area / 10000.0).round(2)
-    centroides_wgs = gdf_regven.geometry.centroid.to_crs(epsg=4326)
+    gdf["Perimetro_m"] = gdf_regven.geometry.length.round(1)
+    centroides_utm = gdf_regven.geometry.centroid
+    gdf["utm_x"] = centroides_utm.x.round(1)
+    gdf["utm_y"] = centroides_utm.y.round(1)
+    centroides_wgs = centroides_utm.to_crs(epsg=4326)
     gdf["lat"] = centroides_wgs.y
     gdf["lon"] = centroides_wgs.x
-    return gdf[["Name", "Ha", "lat", "lon", "geometry"]]
+    return gdf[["Name", "Ha", "Perimetro_m", "utm_x", "utm_y", "lat", "lon", "geometry"]]
 
 
 # --- CALIBRACIÓN DE MALLA CON 4 PUNTOS ANCLA EN EPSG:2202 (INTACTA) ---
@@ -543,6 +540,7 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
     if n_pts == 0:
         return [], "Sin Puntos"
 
+    url_otopo = "https://portal." + "opentopography" + ".org/API/globaldem"
     if api_key.strip():
         try:
             margen = 0.0025
@@ -555,7 +553,7 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
                 "outputFormat": "GTiff",
                 "API_Key": api_key.strip(),
             }
-            r = requests.get("https://opentopography.org", params=params, timeout=25)
+            r = requests.get(url_otopo, params=params, timeout=25)
             if r.status_code == 200 and len(r.content) > 500:
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".tif") as tmp:
                     tmp.write(r.content)
@@ -572,6 +570,7 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
             pass
 
     lotes_idx = [(i, lats[i:i + 100], lons[i:i + 100]) for i in range(0, n_pts, 100)]
+    url_odata = "https://api." + "opentopodata" + ".org/v1/srtm30m"
 
     def consultar_bloque(bloque):
         idx_ini, b_lat, b_lon = bloque
@@ -579,7 +578,7 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
         for intento in range(3):
             try:
                 r = requests.get(
-                    "https://opentopodata.org",
+                    url_odata,
                     params={"locations": locs, "interpolation": "bilinear"},
                     timeout=15,
                 )
@@ -779,8 +778,7 @@ if "init_ok" not in st.session_state:
     nube = cargar_nube()
     st.session_state.lotes_kml = nube.get("lotes_kml", {}) if nube else {}
     st.session_state.palmas = nube.get("palmas", []) if nube else []
-    st.session_state.tracks = nube.get("tracks", []) if nube else []
-    st.session_state.ultima_sync = nube.get("actualizado", "Guardado sin señal") if nube else "Guardado sin señal"
+    st.session_state.ultima_sync = nube.get("actualizado", "Local") if nube else "Local"
     st.session_state.ultimo_clic = None
     st.session_state.idx_seleccionado = None
     st.session_state.nuevo_punto = None
@@ -789,10 +787,30 @@ if "init_ok" not in st.session_state:
     st.session_state.ang_calibrado = 11.5
     st.session_state.ruta_pt_subido = None
     st.session_state.ruta_tif_subido = None
-    st.session_state.capa_visual = "Estado (YOLOv8)"
-    st.session_state.mostrar_malla = True
-    st.session_state.vista_hud = "Conteo"
     st.session_state.init_ok = True
+
+# --- BARRA DE MENÚ SUPERIOR ESTILO QGIS ---
+st.markdown(
+    """
+    <div class="qgis-menubar">
+        <span><b>Proyecto</b></span>
+        <span>Edición</span>
+        <span>Ver</span>
+        <span>Capa</span>
+        <span>Configuración</span>
+        <span>Complementos</span>
+        <span>Vectorial</span>
+        <span>Ráster</span>
+        <span>Database</span>
+        <span>Web</span>
+        <span>Malla</span>
+        <span>Procesos</span>
+        <span>Ayuda</span>
+        <span style="margin-left:auto; color:#0b4f8a;"><b>*AgroPalma Pro — QGIS Desktop (REGVEN 19N)</b></span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 # Cargar catálogo de imágenes satelitales 2018 - 2026
 capas_sat = obtener_capas_satelitales_2018_2026()
@@ -801,34 +819,47 @@ capa_sat_activa = st.session_state.get("selector_anio_sat", nombres_capas[0])
 if capa_sat_activa not in capas_sat:
     capa_sat_activa = nombres_capas[0]
 
-# --- LAYOUT ESTILO VITA CAMPO: PANEL IZQUIERDO | VISOR CENTRAL | BARRA DERECHA ---
-col_hud, col_visor, col_bar = st.columns([1.28, 3.15, 0.37])
+# --- BARRA DE HERRAMIENTAS SUPERIOR (TOOLBAR QGIS) ---
+tb1, tb2, tb3, tb4, tb5 = st.columns([1.8, 1.3, 1.1, 1.1, 1.0])
+with tb1:
+    capa_sat_sel = st.selectbox(
+        "🛰️ Capa Base Satelital (2018 - 2026):",
+        nombres_capas,
+        index=nombres_capas.index(capa_sat_activa),
+        key="selector_anio_sat",
+        label_visibility="collapsed",
+    )
+with tb2:
+    simbologia_capa = st.selectbox(
+        "Simbología:",
+        ["Simbología: Estado (YOLOv8)", "Simbología: Vigor GLI", "Simbología: Altimetría DEM"],
+        label_visibility="collapsed",
+    )
+with tb3:
+    if st.button("💾 Guardar Proyecto", use_container_width=True):
+        if guardar_nube():
+            st.toast("✅ Proyecto sincronizado en GitHub")
+with tb4:
+    mostrar_todos_lotes = st.checkbox("Ver todos los lotes", value=True)
+with tb5:
+    zoom_qgis = st.selectbox("Zoom:", [16, 17, 18, 19, 20], index=2, label_visibility="collapsed")
 
-with col_hud:
-    st.markdown('<div class="vita-panel">', unsafe_allow_html=True)
+# --- DISTRIBUCIÓN PRINCIPAL QGIS: PANEL IZQUIERDO (DOCKS) + LIENZO DE MAPA ---
+col_docks, col_canvas = st.columns([1.18, 2.82])
 
-    lotes_disponibles = list(st.session_state.lotes_kml.keys()) or sorted(list(set(p["lote"] for p in st.session_state.palmas)))
-    lote_header = lotes_disponibles[0] if lotes_disponibles else "Sin Lote"
-    st.markdown(f'<div class="vita-breadcrumb">🌴 Fincas › Delirio › <b>{lote_header}</b></div>', unsafe_allow_html=True)
-
-    n1, n2, n3, n4 = st.columns(4)
-    if n1.button("🗺️\nFincas", use_container_width=True):
-        st.session_state.vista_hud = "Archivos"
-    if n2.button("〰️\nRecorrer", use_container_width=True):
-        st.session_state.vista_hud = "MallaIA"
-    if n3.button("📊\nTablero", use_container_width=True):
-        st.session_state.vista_hud = "Tablero"
-    if n4.button("•••\nMás", use_container_width=True):
-        st.session_state.vista_hud = "Exportar"
+with col_docks:
+    # 1. DOCK: NAVEGADOR (Cargar KML, .pt YOLOv8, .tif)
+    st.markdown('<div class="qgis-dock-header">📂 Navegador · Fuentes de Datos</div>', unsafe_allow_html=True)
+    st.markdown('<div class="qgis-dock-body">', unsafe_allow_html=True)
 
     modelo_yolo = cargar_modelo_yolo(st.session_state.ruta_pt_subido or "detector_palmas.pt")
+    lotes_disponibles = list(st.session_state.lotes_kml.keys()) or sorted(list(set(p["lote"] for p in st.session_state.palmas)))
 
-    if not lotes_disponibles or st.session_state.vista_hud == "Archivos":
-        st.markdown('<div class="vita-sec-title">📂 Archivos KML, Modelo YOLOv8 y Ortomosaico</div>', unsafe_allow_html=True)
+    with st.expander("📁 C:\ (SYSTEM) / Archivos del Proyecto (.kml, .pt, .tif)", expanded=not bool(lotes_disponibles)):
         if modelo_yolo is not None:
-            st.success("✅ `detector_palmas.pt` cargado")
+            st.success("✅ DetectorPalmas (`detector_palmas.pt`) listo")
         else:
-            up_pt = st.file_uploader("Modelo YOLOv8 (.pt)", type=["pt"], key="up_pt")
+            up_pt = st.file_uploader("Pesos YOLOv8 (.pt)", type=["pt"], key="up_pt")
             if up_pt:
                 tmp_pt = os.path.join(tempfile.gettempdir(), "detector_palmas_tmp.pt")
                 with open(tmp_pt, "wb") as f:
@@ -836,270 +867,203 @@ with col_hud:
                 st.session_state.ruta_pt_subido = tmp_pt
                 st.rerun()
 
-        up_poly = st.file_uploader("Polígono Lote (.kml / .geojson)", type=["kml", "geojson", "json"], key="up_poly")
-        if up_poly and st.button("📥 Cargar Lote(s)", type="primary", use_container_width=True):
+        up_poly = st.file_uploader("Capa Vectorial Polígonos (.kml / .geojson)", type=["kml", "geojson", "json"], key="up_poly")
+        if up_poly and st.button("➕ Añadir Capa Vectorial", type="primary", use_container_width=True):
             txt = up_poly.getvalue().decode("utf-8", errors="ignore")
             gdf_p = leer_poligonos(txt, os.path.splitext(up_poly.name)[0])
             if not gdf_p.empty:
                 for _, row in gdf_p.iterrows():
                     st.session_state.lotes_kml[row["Name"]] = {
                         "ha": float(row["Ha"]),
+                        "perimetro_m": float(row["Perimetro_m"]),
+                        "utm_x": float(row["utm_x"]),
+                        "utm_y": float(row["utm_y"]),
                         "lat": float(row["lat"]),
                         "lon": float(row["lon"]),
                         "geojson": gpd.GeoSeries([row.geometry]).to_json(),
                     }
-                st.session_state.vista_hud = "Conteo"
                 st.rerun()
 
-        up_tif = st.file_uploader("Imagen Dron / QGIS (.tif) [Opcional]", type=["tif", "tiff"], key="up_tif")
+        up_tif = st.file_uploader("Capa Ráster Ortomosaico (.tif)", type=["tif", "tiff"], key="up_tif")
         if up_tif:
             tmp_tif = os.path.join(tempfile.gettempdir(), up_tif.name)
             with open(tmp_tif, "wb") as f:
                 f.write(up_tif.getvalue())
             st.session_state.ruta_tif_subido = tmp_tif
-            st.info(f"🛰️ TIF listo: `{up_tif.name}`")
+            st.info(f"Ráster activo: `{up_tif.name}`")
 
-        if not lotes_disponibles:
-            st.markdown("</div>", unsafe_allow_html=True)
-            st.stop()
+    st.markdown("</div>", unsafe_allow_html=True)
 
-    lote_act = st.selectbox("Parcela activa:", lotes_disponibles, label_visibility="collapsed")
+    if not lotes_disponibles:
+        st.info("Carga tu archivo **DELIRIO LOTES.kml** en el Navegador superior para visualizar los polígonos en el lienzo QGIS.")
+        st.stop()
+
+    # 2. DOCK: CAPAS (Árbol de capas con checkboxes estilo QGIS)
+    st.markdown('<div class="qgis-dock-header">🗂️ Capas</div>', unsafe_allow_html=True)
+    st.markdown('<div class="qgis-dock-body">', unsafe_allow_html=True)
+
+    lote_act = st.selectbox("Capa Vectorial Activa (DELIRIO LOTES):", lotes_disponibles)
+    c_chk1, c_chk2 = st.columns(2)
+    ver_poligonos = c_chk1.checkbox("☑️ DELIRIO LOTES", value=True)
+    ver_palmas = c_chk1.checkbox("☑️ Palmas YOLOv8", value=True)
+    ver_malla = c_chk2.checkbox("☑️ Malla Tresbolillo", value=True)
+    ver_satelite = c_chk2.checkbox(f"☑️ {capa_sat_sel[:18]}", value=True)
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    # 3. DOCK: PROCESOS DE MALLA (4 ANCLAS) & DETECTOR PALMAS YOLOV8
+    st.markdown(
+        f'<div class="qgis-dock-header">⚙️ DetectorPalmas · Malla 4 Anclas ({len(st.session_state.anclas_4)}/4) & IA</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown('<div class="qgis-dock-body">', unsafe_allow_html=True)
+
+    if st.session_state.nuevo_punto is not None:
+        lat_c, lon_c = st.session_state.nuevo_punto
+        pt_u = gpd.GeoSeries([Point(lon_c, lat_c)], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
+        st.caption(f"🎯 Mira en mapa: `E: {pt_u.x:.2f} | N: {pt_u.y:.2f}`")
+        if len(st.session_state.anclas_4) < 4:
+            if st.button(f"➕ Fijar Ancla #{len(st.session_state.anclas_4) + 1}", type="primary", use_container_width=True):
+                st.session_state.anclas_4.append(st.session_state.nuevo_punto)
+                st.session_state.nuevo_punto = None
+                if len(st.session_state.anclas_4) >= 2:
+                    d_cal, a_cal, _ = calibrar_con_4_anclas(
+                        st.session_state.anclas_4,
+                        st.session_state.dist_calibrada,
+                        st.session_state.ang_calibrado,
+                    )
+                    st.session_state.dist_calibrada = d_cal
+                    st.session_state.ang_calibrado = a_cal
+                st.rerun()
+    else:
+        st.caption("Haz clic con la cruz (+) sobre 4 cogollos para calibrar distancia y azimut.")
+
+    ca1, ca2 = st.columns(2)
+    with ca1:
+        if st.button("Limpiar Anclas", use_container_width=True):
+            st.session_state.anclas_4 = []
+            st.rerun()
+    with ca2:
+        st.caption(f"📐 `{st.session_state.dist_calibrada} m` | `{st.session_state.ang_calibrado}°`")
+
+    cd1, cd2 = st.columns(2)
+    dist_m = cd1.number_input("Distancia (m)", 7.0, 11.0, float(st.session_state.dist_calibrada), 0.05)
+    ang_deg = cd2.number_input("Azimut (°)", -90.0, 90.0, float(st.session_state.ang_calibrado), 0.5)
+    conf_yolo = st.slider("Umbral Confianza YOLOv8", 0.10, 0.65, 0.18, 0.02)
+
+    if st.button("▶ Ejecutar Malla + Auditoría YOLOv8 & DEM", type="primary", use_container_width=True):
+        if lote_act not in st.session_state.lotes_kml:
+            st.error("El lote seleccionado no tiene geometría poligonal.")
+        else:
+            geom_lote = gpd.read_file(BytesIO(st.session_state.lotes_kml[lote_act]["geojson"].encode("utf-8"))).geometry.iloc[0]
+            ancla_0 = st.session_state.anclas_4[0] if st.session_state.anclas_4 else None
+            with st.spinner("Generando malla tresbolillo en EPSG:2202..."):
+                nodos = generar_malla_tresbolillo(geom_lote, lote_act, dist_m, ang_deg, ancla_0)
+            with st.spinner("Ejecutando detección YOLOv8, Vigor GLI y Altimetría SRTM30m..."):
+                nodos_auditados = auditar_malla_completa(
+                    nodos,
+                    geom_lote,
+                    modelo_yolo,
+                    dist_m=dist_m,
+                    conf_yolo=conf_yolo,
+                    ruta_tif=st.session_state.ruta_tif_subido,
+                    api_topo=OPENTOPO_KEY,
+                    url_sat_activa=capas_sat[capa_sat_sel],
+                )
+            st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + nodos_auditados
+            st.rerun()
+
+    # Edición de punto seleccionado en el lienzo
+    if st.session_state.idx_seleccionado is not None and 0 <= st.session_state.idx_seleccionado < len(st.session_state.palmas):
+        p_sel = st.session_state.palmas[st.session_state.idx_seleccionado]
+        st.warning(f"Objeto: **{p_sel['id']}** ({p_sel['estado']}) | GLI: `{p_sel['indice_gli']}` | Cota: `{p_sel['elevacion_m']} m`")
+        ce1, ce2, ce3 = st.columns(3)
+        if ce1.button("Sana", use_container_width=True):
+            st.session_state.palmas[st.session_state.idx_seleccionado]["estado"] = "Sana"
+            st.rerun()
+        if ce2.button("Falla", use_container_width=True):
+            st.session_state.palmas[st.session_state.idx_seleccionado]["estado"] = "Falla"
+            st.rerun()
+        if ce3.button("Resiembra", use_container_width=True):
+            st.session_state.palmas[st.session_state.idx_seleccionado]["estado"] = "Resiembra"
+            st.rerun()
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    # 4. DOCK: ESTADÍSTICAS (Tabla Estadística | Valor idéntica a QGIS)
     palmas_lote = [p for p in st.session_state.palmas if p["lote"] == lote_act]
-
     sanas = len([p for p in palmas_lote if p["estado"] == "Sana"])
     resiembras = len([p for p in palmas_lote if p["estado"] == "Resiembra"])
     fallas = len([p for p in palmas_lote if p["estado"] == "Falla"])
     total_pos = len(palmas_lote)
-    ha_act = st.session_state.lotes_kml[lote_act]["ha"] if lote_act in st.session_state.lotes_kml else round(total_pos / 143.0, 2)
+    pct_falla = round((fallas / total_pos) * 100, 1) if total_pos > 0 else 0.0
+
+    info_lote = st.session_state.lotes_kml.get(lote_act, {})
+    ha_act = info_lote.get("ha", round(total_pos / 143.0, 2))
+    perim_act = info_lote.get("perimetro_m", 0.0)
     densidad = round((sanas + resiembras) / ha_act, 1) if ha_act > 0 else 0.0
+    elevs_ok = [p["elevacion_m"] for p in palmas_lote if p.get("elevacion_m") is not None]
+    cota_media = round(float(np.mean(elevs_ok)), 1) if elevs_ok else "—"
 
+    st.markdown(f'<div class="qgis-dock-header">Σ Estadísticas · DELIRIO LOTES — {lote_act}</div>', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="vita-sec-title">CONTEO A PIE • {ha_act} ha <span class="vita-offline">✓ {st.session_state.ultima_sync}</span></div>',
+        f"""
+        <div class="qgis-dock-body" style="padding:0;">
+            <table class="qgis-stats-table">
+                <thead>
+                    <tr><th>Estadística</th><th>Valor</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>Área del Polígono (EPSG:2202)</td><td><b>{ha_act} ha</b></td></tr>
+                    <tr><td>Perímetro</td><td>{perim_act} m</td></tr>
+                    <tr><td>Posiciones Totales (Malla)</td><td>{total_pos:,}</td></tr>
+                    <tr><td>Palmas Activas (Sanas + Res.)</td><td><b style="color:#15803d;">{sanas + resiembras:,}</b> ({densidad} p/ha)</td></tr>
+                    <tr><td>Fallas Detectadas (YOLOv8)</td><td><b style="color:#dc2626;">{fallas:,} ({pct_falla}%)</b></td></tr>
+                    <tr><td>Cota Topográfica Media (DEM)</td><td>{cota_media} m s.n.m.</td></tr>
+                </tbody>
+            </table>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
-    c_m1, c_m2 = st.columns([2.6, 1])
-    with c_m1:
-        st.markdown(
-            f'<span class="vita-big-num">{sanas + resiembras:,}</span> <span class="vita-sub-num">palmas marcadas</span>',
-            unsafe_allow_html=True,
-        )
-    with c_m2:
-        if st.button("🎯 Ver", use_container_width=True):
-            st.session_state.mostrar_malla = not st.session_state.mostrar_malla
-            st.rerun()
 
-    b1, b2 = st.columns(2)
-    with b1:
-        if st.button("⌖ Marcar con GPS", type="primary", use_container_width=True):
-            st.session_state.vista_hud = "MallaIA"
-            st.rerun()
-    with b2:
-        if st.button("+ En el mapa", use_container_width=True):
-            if st.session_state.nuevo_punto is not None:
-                lat_n, lon_n = st.session_state.nuevo_punto
-                pt_utm = gpd.GeoSeries([Point(lon_n, lat_n)], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
-                n_num = len(palmas_lote) + 1
-                st.session_state.palmas.append(
-                    {
-                        "id": f"M-{n_num}",
-                        "lote": lote_act,
-                        "linea": 0,
-                        "palma": n_num,
-                        "estado": "Resiembra",
-                        "origen": "Manual Campo",
-                        "indice_gli": 0.0,
-                        "vigor_rgb": "Sin Calcular",
-                        "elevacion_m": None,
-                        "relieve": "Sin Calcular",
-                        "lat": round(lat_n, 7),
-                        "lon": round(lon_n, 7),
-                        "este_x": round(float(pt_utm.x), 3),
-                        "norte_y": round(float(pt_utm.y), 3),
-                    }
-                )
-                st.session_state.nuevo_punto = None
-                st.rerun()
-            else:
-                st.toast("Haz clic en un punto del mapa primero.")
-
-    # --- BLOQUE DE MALLA CON 4 ANCLAS + AUDITORÍA YOLOV8 ---
-    with st.expander(f"🎯 Calibración 4 Anclas ({len(st.session_state.anclas_4)}/4) & YOLOv8", expanded=True):
-        if st.session_state.nuevo_punto is not None:
-            lat_c, lon_c = st.session_state.nuevo_punto
-            st.caption(f"📍 Mira activa: `{lat_c:.7f}, {lon_c:.7f}`")
-            if len(st.session_state.anclas_4) < 4:
-                if st.button(f"➕ Fijar Cogollo Ancla #{len(st.session_state.anclas_4) + 1}", type="primary", use_container_width=True):
-                    st.session_state.anclas_4.append(st.session_state.nuevo_punto)
-                    st.session_state.nuevo_punto = None
-                    if len(st.session_state.anclas_4) >= 2:
-                        d_cal, a_cal, _ = calibrar_con_4_anclas(
-                            st.session_state.anclas_4,
-                            st.session_state.dist_calibrada,
-                            st.session_state.ang_calibrado,
-                        )
-                        st.session_state.dist_calibrada = d_cal
-                        st.session_state.ang_calibrado = a_cal
-                    st.rerun()
-        else:
-            st.caption("Toca el centro del cogollo en el mapa con la cruz (+) para fijar cada ancla.")
-
-        ca1, ca2 = st.columns(2)
-        with ca1:
-            if st.button("🧹 Limpiar Anclas", use_container_width=True):
-                st.session_state.anclas_4 = []
-                st.rerun()
-        with ca2:
-            st.caption(f"📐 `{st.session_state.dist_calibrada}m` · `{st.session_state.ang_calibrado}°`")
-
-        c_d, c_a = st.columns(2)
-        dist_m = c_d.number_input("Dist (m)", 7.0, 11.0, float(st.session_state.dist_calibrada), 0.05)
-        ang_deg = c_a.number_input("Azimut (°)", -90.0, 90.0, float(st.session_state.ang_calibrado), 0.5)
-        conf_yolo = st.slider("Sensibilidad YOLOv8", 0.10, 0.65, 0.18, 0.02)
-
-        if st.button("⚡ Generar Malla + Auditar YOLOv8 & DEM", type="primary", use_container_width=True):
-            if lote_act not in st.session_state.lotes_kml:
-                st.error("Carga primero el polígono del lote.")
-            else:
-                geom_lote = gpd.read_file(BytesIO(st.session_state.lotes_kml[lote_act]["geojson"].encode("utf-8"))).geometry.iloc[0]
-                ancla_0 = st.session_state.anclas_4[0] if st.session_state.anclas_4 else None
-                with st.spinner("Construyendo malla tresbolillo calibrada..."):
-                    nodos = generar_malla_tresbolillo(geom_lote, lote_act, dist_m, ang_deg, ancla_0)
-                with st.spinner(f"Ejecutando YOLOv8 ({capa_sat_activa[:4]}), GLI y DEM..."):
-                    nodos_auditados = auditar_malla_completa(
-                        nodos,
-                        geom_lote,
-                        modelo_yolo,
-                        dist_m=dist_m,
-                        conf_yolo=conf_yolo,
-                        ruta_tif=st.session_state.ruta_tif_subido,
-                        api_topo=OPENTOPO_KEY,
-                        url_sat_activa=capas_sat[capa_sat_activa],
-                    )
-                st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + nodos_auditados
-                st.rerun()
-
-    st.markdown('<div class="vita-sec-title">Sanidad Vegetal</div>', unsafe_allow_html=True)
-    s1, s2, s3, s4 = st.columns(4)
-    if s1.button("📋\nCasos", use_container_width=True):
-        st.session_state.capa_visual = "Estado (YOLOv8)"
-        st.rerun()
-    if s2.button("🐞\nPlagas", use_container_width=True):
-        st.session_state.capa_visual = "Estado (YOLOv8)"
-        st.rerun()
-    if s3.button("🗺️\nM.Plagas", use_container_width=True):
-        st.session_state.capa_visual = "Vigor GLI"
-        st.rerun()
-    if s4.button("✳️\nConteo", use_container_width=True):
-        st.session_state.capa_visual = "Estado (YOLOv8)"
-        st.rerun()
-
-    st.markdown('<div class="vita-sec-title">Mapas <span class="vita-pill-ph">pH 5,7</span></div>', unsafe_allow_html=True)
-    m1, m2, m3, m4 = st.columns(4)
-    if m1.button("🧪\nSuelo", use_container_width=True):
-        st.session_state.capa_visual = "Vigor GLI"
-        st.rerun()
-    if m2.button("🛰️\nSatélite", use_container_width=True):
-        st.session_state.capa_visual = "Estado (YOLOv8)"
-        st.rerun()
-    if m3.button("🌱\nAmbientes", use_container_width=True):
-        st.session_state.capa_visual = "Vigor GLI"
-        st.rerun()
-    if m4.button("⛰️\nRelieve", use_container_width=True):
-        st.session_state.capa_visual = "Altimetría DEM"
-        st.rerun()
-
-    lat_ref = st.session_state.lotes_kml[lote_act]["lat"] if lote_act in st.session_state.lotes_kml else 8.9115
-    lon_ref = st.session_state.lotes_kml[lote_act]["lon"] if lote_act in st.session_state.lotes_kml else -71.6512
-    temp_act, hum_act, tmin_act, tmax_act = obtener_clima_lote(lat_ref, lon_ref)
-
-    st.markdown(
-        f'<div class="vita-sec-title vita-sec-amber">Producción & Clima <span class="vita-pill-temp">{tmax_act}°</span></div>',
-        unsafe_allow_html=True,
-    )
-    g1, g2, g3, g4 = st.columns(4)
-    if g1.button("🌴\nCenso", use_container_width=True):
-        st.session_state.vista_hud = "Tablero"
-    if g2.button("☁️\nGuardar", use_container_width=True):
-        if guardar_nube():
-            st.toast("✅ Sincronizado con GitHub")
-    if g3.button("📄\nCSV", use_container_width=True):
-        st.session_state.vista_hud = "Exportar"
-    if g4.button("🌍\nGeoJSON", use_container_width=True):
-        st.session_state.vista_hud = "Exportar"
-
-    if st.session_state.idx_seleccionado is not None and 0 <= st.session_state.idx_seleccionado < len(st.session_state.palmas):
-        p_sel = st.session_state.palmas[st.session_state.idx_seleccionado]
-        st.info(
-            f"📍 **{p_sel['id']}** · {p_sel['estado']} | GLI: `{p_sel['indice_gli']}` ({p_sel['vigor_rgb']}) | Cota: `{p_sel['elevacion_m']} m`"
-        )
-        ce1, ce2, ce3 = st.columns(3)
-        if ce1.button("✅ Sana", use_container_width=True):
-            st.session_state.palmas[st.session_state.idx_seleccionado]["estado"] = "Sana"
-            st.rerun()
-        if ce2.button("❌ Falla", use_container_width=True):
-            st.session_state.palmas[st.session_state.idx_seleccionado]["estado"] = "Falla"
-            st.rerun()
-        if ce3.button("🌱 Resiembra", use_container_width=True):
-            st.session_state.palmas[st.session_state.idx_seleccionado]["estado"] = "Resiembra"
-            st.rerun()
-
-    if st.session_state.vista_hud == "Tablero":
-        pct_falla = round((fallas / total_pos) * 100, 1) if total_pos > 0 else 0.0
-        st.markdown(
-            f"""
-            <div style="background:#1b2136; padding:10px; border-radius:12px; margin-top:8px; font-size:12px;">
-                <b>📊 Resumen Agronómico ({lote_act})</b><br>
-                • Densidad efectiva: <b>{densidad} palmas/ha</b><br>
-                • Sanas: <b style="color:#4ade80;">{sanas}</b> | Resiembras: <b style="color:#facc15;">{resiembras}</b><br>
-                • Fallas detectadas: <b style="color:#fb7185;">{fallas} ({pct_falla}%)</b>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    if st.session_state.vista_hud == "Exportar" and palmas_lote:
+    if palmas_lote:
         df_exp = pd.DataFrame(palmas_lote)
-        st.download_button(
-            "⬇️ Descargar CSV Auditoría",
+        ex1, ex2 = st.columns(2)
+        ex1.download_button(
+            "📄 Exportar CSV",
             data=df_exp.to_csv(index=False).encode("utf-8"),
-            file_name=f"{lote_act}_auditoria.csv",
+            file_name=f"QGIS_{lote_act}.csv",
             mime="text/csv",
             use_container_width=True,
         )
-        gdf_exp = gpd.GeoDataFrame(df_exp, geometry=[Point(p["lon"], p["lat"]) for p in palmas_lote], crs="EPSG:4326")
-        st.download_button(
-            "⬇️ Descargar GeoJSON QGIS",
+        gdf_exp = gpd.GeoDataFrame(df_exp, geometry=[Point(p["lon"], p["lat"]) for p in palmas_lote], crs="EPSG:4326").to_crs(epsg=2202)
+        ex2.download_button(
+            "🌍 Exportar GeoJSON",
             data=gdf_exp.to_json().encode("utf-8"),
-            file_name=f"{lote_act}_auditoria.geojson",
+            file_name=f"QGIS_{lote_act}_2202.geojson",
             mime="application/geo+json",
             use_container_width=True,
         )
 
-    st.markdown("</div>", unsafe_allow_html=True)
+# --- LIENZO CENTRAL DEL MAPA (QGIS MAP CANVAS) ---
+with col_canvas:
+    lat_ref = info_lote.get("lat", 8.9115)
+    lon_ref = info_lote.get("lon", -71.6512)
+    utm_x_ref = info_lote.get("utm_x", 237011.0)
+    utm_y_ref = info_lote.get("utm_y", 994445.0)
 
-# --- 9. VISOR CENTRAL SATELITAL CON FILTRO HISTÓRICO 2018 - 2026 ---
-with col_visor:
-    f_col1, f_col2 = st.columns([2.5, 1])
-    with f_col1:
-        capa_sat_sel = st.selectbox(
-            "🛰️ Satélite / Año histórico (2018 - 2026):",
-            nombres_capas,
-            index=nombres_capas.index(capa_sat_activa),
-            key="selector_anio_sat",
-        )
-    with f_col2:
-        st.caption(f"📍 Centro: `{lat_ref:.5f}, {lon_ref:.5f}`")
+    m = folium.Map(location=[lat_ref, lon_ref], zoom_start=zoom_qgis, max_zoom=22, tiles=None)
 
-    m = folium.Map(location=[lat_ref, lon_ref], zoom_start=18, max_zoom=22, tiles=None)
-
-    folium.TileLayer(
-        tiles=capas_sat[capa_sat_sel],
-        attr="Google / Esri Wayback",
-        name=f"⭐ Activa: {capa_sat_sel}",
-        max_zoom=22,
-        max_native_zoom=19,
-        show=True,
-    ).add_to(m)
+    if ver_satelite:
+        folium.TileLayer(
+            tiles=capas_sat[capa_sat_sel],
+            attr="Google / Esri Wayback",
+            name=f"Activa: {capa_sat_sel}",
+            max_zoom=22,
+            max_native_zoom=19,
+            show=True,
+        ).add_to(m)
 
     for nombre_c, url_c in capas_sat.items():
         if nombre_c == capa_sat_sel:
@@ -1113,63 +1077,74 @@ with col_visor:
             show=False,
         ).add_to(m)
 
-    LocateControl(auto_start=False, flyTo=True, strings={"title": "Prender GPS en vivo"}).add_to(m)
+    LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
 
-    if lote_act in st.session_state.lotes_kml:
-        folium.GeoJson(
-            st.session_state.lotes_kml[lote_act]["geojson"],
-            name=f"Polígono {lote_act}",
-            style_function=lambda _: {
-                "color": "#2dd4bf",
-                "weight": 3,
-                "fillColor": "#2dd4bf",
-                "fillOpacity": 0.05,
-            },
-        ).add_to(m)
+    # Polígonos en contorno ROJO característico de QGIS (como en tu captura)
+    if ver_poligonos:
+        lotes_a_dibujar = st.session_state.lotes_kml.items() if mostrar_todos_lotes else [(lote_act, info_lote)]
+        for nom_l, datos_l in lotes_a_dibujar:
+            if not datos_l:
+                continue
+            es_activo = (nom_l == lote_act)
+            folium.GeoJson(
+                datos_l["geojson"],
+                name=f"Lote: {nom_l}",
+                tooltip=f"{nom_l} ({datos_l.get('ha', 0)} ha)",
+                style_function=lambda _, act=es_activo: {
+                    "color": "#ff1e1e" if act else "#b91c1c",
+                    "weight": 2.6 if act else 1.5,
+                    "fillColor": "#ff1e1e",
+                    "fillOpacity": 0.04 if act else 0.0,
+                },
+            ).add_to(m)
 
-    if st.session_state.mostrar_malla and 3 <= len(palmas_lote) <= 2500:
+    # Malla triangular
+    if ver_malla and 3 <= len(palmas_lote) <= 2500:
         fg_malla = folium.FeatureGroup(name="Malla Tresbolillo", show=True)
         for p1, p2, _ in construir_segmentos_malla(palmas_lote, max_m=12.5):
-            folium.PolyLine([p1, p2], color="#38bdf8", weight=1, opacity=0.35).add_to(fg_malla)
+            folium.PolyLine([p1, p2], color="#38bdf8", weight=1, opacity=0.45).add_to(fg_malla)
         fg_malla.add_to(m)
 
-    fg_palmas = folium.FeatureGroup(name="Palmas Auditadas", show=True)
-    elevs_validas = [p["elevacion_m"] for p in palmas_lote if p.get("elevacion_m") is not None]
-    e_min = min(elevs_validas) if elevs_validas else 0.0
-    e_max = max(elevs_validas) if elevs_validas else 1.0
+    # Palmas auditadas
+    if ver_palmas and palmas_lote:
+        fg_palmas = folium.FeatureGroup(name="Palmas Auditadas", show=True)
+        elevs_v = [p["elevacion_m"] for p in palmas_lote if p.get("elevacion_m") is not None]
+        e_min = min(elevs_v) if elevs_v else 0.0
+        e_max = max(elevs_v) if elevs_v else 1.0
 
-    for p in palmas_lote:
-        if st.session_state.capa_visual == "Vigor GLI":
-            gli = p.get("indice_gli", 0.0)
-            col_p = "#00e676" if gli > 0.12 else ("#ffea00" if gli > 0.05 else "#ff1744")
-        elif st.session_state.capa_visual == "Altimetría DEM":
-            el = p.get("elevacion_m")
-            if el is None:
-                col_p = "#94a3b8"
+        for p in palmas_lote:
+            if "Vigor GLI" in simbologia_capa:
+                gli = p.get("indice_gli", 0.0)
+                col_p = "#22c55e" if gli > 0.12 else ("#eab308" if gli > 0.05 else "#ef4444")
+            elif "Altimetría DEM" in simbologia_capa:
+                el = p.get("elevacion_m")
+                if el is None:
+                    col_p = "#94a3b8"
+                else:
+                    ratio = (el - e_min) / max(0.1, (e_max - e_min))
+                    col_p = "#0284c7" if ratio < 0.30 else ("#16a34a" if ratio < 0.70 else "#ea580c")
             else:
-                ratio = (el - e_min) / max(0.1, (e_max - e_min))
-                col_p = "#38bdf8" if ratio < 0.30 else ("#4ade80" if ratio < 0.70 else "#f97316")
-        else:
-            col_p = {"Sana": "#ffffff", "Falla": "#ff1744", "Resiembra": "#facc15"}.get(p["estado"], "#ffffff")
+                col_p = {"Sana": "#00e676", "Falla": "#ff1744", "Resiembra": "#facc15"}.get(p["estado"], "#00e676")
 
-        tip = f"{p['id']} | {p['estado']} | GLI: {p['indice_gli']} | Cota: {p['elevacion_m']}m"
-        folium.CircleMarker(
-            location=[p["lat"], p["lon"]],
-            radius=4.0,
-            color="#0b0e17",
-            weight=0.8,
-            fill=True,
-            fill_color=col_p,
-            fill_opacity=0.95,
-            tooltip=tip,
-        ).add_to(fg_palmas)
-    fg_palmas.add_to(m)
+            tip = f"{p['id']} | {p['estado']} | GLI: {p['indice_gli']} | Cota: {p['elevacion_m']}m"
+            folium.CircleMarker(
+                location=[p["lat"], p["lon"]],
+                radius=4.0,
+                color="#111111",
+                weight=0.8,
+                fill=True,
+                fill_color=col_p,
+                fill_opacity=0.95,
+                tooltip=tip,
+            ).add_to(fg_palmas)
+        fg_palmas.add_to(m)
 
+    # Anclas de calibración fijadas
     for idx_a, (alat, alon) in enumerate(st.session_state.anclas_4, start=1):
         folium.CircleMarker(
             location=[alat, alon],
             radius=7,
-            color="#a855f7",
+            color="#7c3aed",
             weight=2.5,
             fill=True,
             fill_color="#ffffff",
@@ -1177,15 +1152,10 @@ with col_visor:
             tooltip=f"Ancla #{idx_a}",
         ).add_to(m)
 
+    # Mira de precisión en el clic actual
     if st.session_state.nuevo_punto is not None:
         nlat, nlon = st.session_state.nuevo_punto
-        folium.CircleMarker(
-            location=[nlat, nlon],
-            radius=11,
-            color="#2dd4bf",
-            weight=1.5,
-            fill=False,
-        ).add_to(m)
+        folium.CircleMarker(location=[nlat, nlon], radius=11, color="#facc15", weight=2, fill=False).add_to(m)
         folium.CircleMarker(
             location=[nlat, nlon],
             radius=2.5,
@@ -1194,11 +1164,11 @@ with col_visor:
             fill=True,
             fill_color="#ff1744",
             fill_opacity=1.0,
-            tooltip="Centro exacto seleccionado",
+            tooltip="Punto seleccionado",
         ).add_to(m)
 
     folium.LayerControl(collapsed=True, position="topright").add_to(m)
-    res_mapa = st_folium(m, height=720, use_container_width=True, key="visor_vita_hud")
+    res_mapa = st_folium(m, height=690, use_container_width=True, key="qgis_map_canvas")
 
     if res_mapa and res_mapa.get("last_clicked"):
         clic = res_mapa["last_clicked"]
@@ -1226,23 +1196,26 @@ with col_visor:
                     st.session_state.idx_seleccionado = None
             st.rerun()
 
-# --- 10. BARRA LATERAL DERECHA DE HERRAMIENTAS DE CAMPO ---
-with col_bar:
-    st.markdown(
-        f"""
-        <div class="vita-right-bar">
-            <div class="vita-tool-item">⌖<br><b>GPS</b></div>
-            <div class="vita-tool-item">〰️<br><b>Track</b></div>
-            <div class="vita-tool-item">✏️<br><b>Editar</b></div>
-            <hr style="border-color:#2e2959; margin:8px 0;">
-            <div class="vita-tool-item">
-                <b style="font-size:14px; color:#fff;">{temp_act}°</b><br>
-                <span style="font-size:10px; color:#94a3b8;">{tmin_act}-{tmax_act}°</span><br>
-                <span style="color:#38bdf8;">💧{hum_act}%</span>
-            </div>
-            <hr style="border-color:#2e2959; margin:8px 0;">
-            <div class="vita-tool-item">🌴<br><b>Palmas</b><br><span style="color:#4ade80; font-weight:800;">{sanas + resiembras}</span></div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+# --- BARRA DE ESTADO INFERIOR IDÉNTICA A QGIS (COORDENADA | ESCALA | EPSG:2202) ---
+if st.session_state.nuevo_punto is not None:
+    pt_st = gpd.GeoSeries([Point(st.session_state.nuevo_punto[1], st.session_state.nuevo_punto[0])], crs="EPSG:4326").to_crs(epsg=2202).iloc[0]
+    coord_texto = f"{pt_st.x:.1f}  {pt_st.y:.1f}"
+else:
+    coord_texto = f"{utm_x_ref:.1f}  {utm_y_ref:.1f}"
+
+escala_aprox = int(591657550 / (2 ** zoom_qgis))
+
+st.markdown(
+    f"""
+    <div class="qgis-statusbar">
+        <span>🔍 Escriba para localizar (Ctrl+K) · <b>{lote_act}</b></span>
+        <span>Coordenada <span class="qgis-status-box">{coord_texto}</span></span>
+        <span>Escala <span class="qgis-status-box">1:{escala_aprox:,}</span></span>
+        <span>Amplificador <span class="qgis-status-box">100%</span></span>
+        <span>Rotación <span class="qgis-status-box">0,0 °</span></span>
+        <span>☑️ Representar</span>
+        <span class="qgis-epsg-badge">🌐 EPSG:2202</span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
