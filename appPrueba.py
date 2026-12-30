@@ -71,20 +71,31 @@ st.markdown(
         border-radius: 3px !important;
     }
 
-    /* Botones de barra de menú superior estilo QGIS */
-    .menu-bar-wrap div.stButton > button {
+    /* Botones secundarios claros estilo QGIS */
+    div.stButton > button[kind="secondary"] {
         background-color: #f5f6f7 !important;
         color: #1e1e1e !important;
-        border: 1px solid transparent !important;
-        border-radius: 2px !important;
-        padding: 2px 6px !important;
+        border: 1px solid #c8c8c8 !important;
+        border-radius: 3px !important;
+        padding: 3px 8px !important;
         font-size: 12px !important;
         font-weight: 500 !important;
-        min-height: 26px !important;
     }
-    .menu-bar-wrap div.stButton > button:hover {
+    div.stButton > button[kind="secondary"]:hover {
         background-color: #e2ecf8 !important;
-        border: 1px solid #99c2f0 !important;
+        border: 1px solid #2b7de9 !important;
+        color: #0b4f8a !important;
+    }
+
+    /* Botones de acción primaria */
+    div.stButton > button[kind="primary"] {
+        background-color: #2b7de9 !important;
+        color: #ffffff !important;
+        border: 1px solid #1c62bd !important;
+        border-radius: 3px !important;
+        padding: 0.25rem 0.6rem !important;
+        font-size: 12px !important;
+        font-weight: 600 !important;
     }
 
     /* Paneles laterales acoplables (Dock Widgets) */
@@ -152,17 +163,6 @@ st.markdown(
         font-weight: 700;
         color: #0b4f8a;
     }
-
-    /* Botones de acción primaria */
-    div.stButton > button[kind="primary"] {
-        background-color: #2b7de9 !important;
-        color: #ffffff !important;
-        border: 1px solid #1c62bd !important;
-        border-radius: 3px !important;
-        padding: 0.25rem 0.6rem !important;
-        font-size: 12px !important;
-        font-weight: 600 !important;
-    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -174,10 +174,8 @@ GH_REPO = st.secrets.get("GITHUB_REPO", "andruxporras170-tech/agropalma-pro").st
 OPENTOPO_KEY = st.secrets.get("OPENTOPO_KEY", "").strip()
 ARCHIVO_NUBE = "base_datos_conteo_PRUEBA.json"
 
-
 def url_nube():
     return "https://api." + "github.com" + "/repos/" + f"{GH_REPO}/contents/{ARCHIVO_NUBE}"
-
 
 def cargar_nube():
     if not GH_TOKEN:
@@ -196,7 +194,6 @@ def cargar_nube():
     except Exception:
         pass
     return None
-
 
 def guardar_nube():
     if not GH_TOKEN:
@@ -230,63 +227,13 @@ def guardar_nube():
         st.error(f"Error de red: {e}")
     return False
 
-
-# --- CATÁLOGO DE IMÁGENES SATELITALES HISTÓRICAS (2018 - 2026) ---
-@st.cache_data(ttl=86400, show_spinner=False)
-def obtener_capas_satelitales_2018_2026():
-    url_google = "https://mt1." + "google.com" + "/vt/lyrs=s&x={x}&y={y}&z={z}"
-    url_esri_actual = "https://server." + "arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-
-    respaldo = {
-        "Google Satellite (2026 Actual)": url_google,
-        "Esri World Imagery (2026 Actual)": url_esri_actual,
-        "Esri Wayback (2023-01-11)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/41468/{z}/{y}/{x}",
-        "Esri Wayback (2022-01-12)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/42663/{z}/{y}/{x}",
-        "Esri Wayback (2021-01-13)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/29848/{z}/{y}/{x}",
-        "Esri Wayback (2020-01-08)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/23001/{z}/{y}/{x}",
-        "Esri Wayback (2019-01-09)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/13161/{z}/{y}/{x}",
-        "Esri Wayback (2018-01-08)": "https://wayback.maptiles." + "arcgis.com" + "/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/13939/{z}/{y}/{x}",
+# --- MAPAS BASE SATELITALES ESTÁNDAR ---
+def obtener_mapas_base():
+    return {
+        "Google Satellite": "https://mt1." + "google.com" + "/vt/lyrs=s&x={x}&y={y}&z={z}",
+        "Google Híbrido (Calles + Satélite)": "https://mt1." + "google.com" + "/vt/lyrs=y&x={x}&y={y}&z={z}",
+        "Esri World Imagery": "https://server." + "arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     }
-    try:
-        r = requests.get(
-            "https://s3-us-west-2." + "amazonaws.com" + "/arcgis.com",
-            timeout=8,
-        )
-        if r.status_code == 200:
-            cfg = r.json()
-            capas = {
-                "Google Satellite (2026 Actual)": url_google,
-                "Esri World Imagery (2026 Actual)": url_esri_actual,
-            }
-            por_anio = {}
-            for _, info in cfg.items():
-                titulo = info.get("itemTitle", "")
-                url_raw = info.get("itemURL", "")
-                if "Wayback " in titulo and "{level}" in url_raw:
-                    fecha_str = titulo.split("Wayback ")[1].replace(")", "").strip()
-                    anio = fecha_str[:4]
-                    if anio.isdigit() and 2018 <= int(anio) <= 2026:
-                        url_xyz = (
-                            url_raw.replace("{level}", "{z}")
-                            .replace("{row}", "{y}")
-                            .replace("{col}", "{x}")
-                        )
-                        por_anio.setdefault(anio, []).append((fecha_str, url_xyz))
-
-            for anio in sorted(por_anio.keys(), reverse=True):
-                items = sorted(por_anio[anio], key=lambda x: x[0], reverse=True)
-                elegidas = [items[0]]
-                if len(items) > 4:
-                    elegidas.append(items[len(items) // 2])
-                for fecha_str, u_xyz in elegidas:
-                    capas[f"{anio} · Esri Wayback ({fecha_str})"] = u_xyz
-
-            if len(capas) > 2:
-                return capas
-    except Exception:
-        pass
-    return respaldo
-
 
 # --- CARGA EN CACHÉ DEL MODELO YOLOV8 ---
 @st.cache_resource
@@ -297,7 +244,6 @@ def cargar_modelo_yolo(ruta_modelo="detector_palmas.pt"):
         if candidata and os.path.exists(candidata):
             return YOLO(candidata)
     return None
-
 
 # --- LECTURA DE POLÍGONOS KML / GEOJSON (REGVEN 19N - EPSG:2202) ---
 def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
@@ -359,7 +305,6 @@ def leer_poligonos(archivo_texto, nombre_defecto="Lote 1"):
     gdf["lon"] = centroides_wgs.x
     return gdf[["Name", "Ha", "Perimetro_m", "utm_x", "utm_y", "lat", "lon", "geometry"]]
 
-
 # --- CALIBRACIÓN DE MALLA CON 4 PUNTOS ANCLA EN EPSG:2202 (INTACTA) ---
 def calibrar_con_4_anclas(anclas_latlon, dist_base=8.82, ang_base=11.5):
     pts_utm = gpd.GeoSeries(
@@ -405,7 +350,6 @@ def calibrar_con_4_anclas(anclas_latlon, dist_base=8.82, ang_base=11.5):
                 mejor_ang = round(float(a_test), 2)
 
     return mejor_dist, mejor_ang, anclas_latlon[0]
-
 
 # --- MOTOR DE MALLA TRIANGULAR AL TRESBOLILLO (EPSG:2202) (INTACTO) ---
 def generar_malla_tresbolillo(geom_poly, lote_nombre, dist_m=8.82, angulo_deg=11.5, ancla_latlon=None):
@@ -470,15 +414,13 @@ def _deg2num(lat_deg, lon_deg, zoom):
     n = 2.0 ** zoom
     return int((lon_deg + 180.0) / 360.0 * n), int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
 
-
 def _num2deg(xtile, ytile, zoom):
     n = 2.0 ** zoom
     lon_deg = xtile / n * 360.0 - 180.0
     lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
     return math.degrees(lat_rad), lon_deg
 
-
-def _descargar_mosaico_satelite_robusto(geom_poly, url_template=None):
+def _descargar_mosaico_satelite_robusto(geom_poly):
     minx, miny, maxx, maxy = geom_poly.bounds
     zoom = 19
     x_min, y_max = _deg2num(miny, minx, zoom)
@@ -500,13 +442,13 @@ def _descargar_mosaico_satelite_robusto(geom_poly, url_template=None):
     def bajar_tile(item):
         ix, iy, tx, ty = item
         for intento in range(3):
+            srv = servidores_google[(tx + ty + intento) % 4]
             try:
-                if url_template and "google.com" not in url_template:
-                    tile_url = url_template.format(x=tx, y=ty, z=zoom)
-                else:
-                    srv = servidores_google[(tx + ty + intento) % 4]
-                    tile_url = f"https://{srv}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}"
-                r = requests.get(tile_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+                r = requests.get(
+                    f"https://{srv}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}",
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=8,
+                )
                 if r.status_code == 200:
                     return ix, iy, Image.open(BytesIO(r.content)).convert("RGB")
             except Exception:
@@ -522,7 +464,6 @@ def _descargar_mosaico_satelite_robusto(geom_poly, url_template=None):
     lat_s, lon_e = _num2deg(x_max + 1, y_max + 1, zoom)
     return lienzo, (lon_w, lat_s, lon_e, lat_n), zoom
 
-
 def calcular_gli_en_arr(arr_rgb, px, py, radio_px=6):
     h, w, _ = arr_rgb.shape
     x0, x1 = max(0, int(px - radio_px)), min(w, int(px + radio_px))
@@ -536,7 +477,6 @@ def calcular_gli_en_arr(arr_rgb, px, py, radio_px=6):
     score = round(float(np.nanmean(gli)), 4)
     cat = "Vigor Alto" if score > 0.12 else ("Vigor Medio" if score > 0.05 else "Alerta Baja")
     return score, cat
-
 
 # --- ALTIMETRÍA MEJORADA (OPENTOPOGRAPHY COP30 + OPENTOPODATA PARALELO + INTERPOLACIÓN) ---
 @st.cache_data(show_spinner="Consultando modelo digital de elevación (DEM 30m)...")
@@ -615,7 +555,6 @@ def obtener_altimetria_lote(minx, miny, maxx, maxy, lats, lons, api_key=""):
     lista_final = [None if np.isnan(v) else round(float(v), 2) for v in elevaciones]
     return lista_final, "OpenTopoData (SRTM30m Bilineal)"
 
-
 # --- FILTRO NMS ESPACIAL PARA ELIMINAR DETECCIONES DUPLICADAS DE YOLOV8 ---
 def filtrar_duplicados_yolo_utm(pts_utm, confs, dist_min_m=4.2):
     if len(pts_utm) == 0:
@@ -632,10 +571,9 @@ def filtrar_duplicados_yolo_utm(pts_utm, confs, dist_min_m=4.2):
                 seleccionados.append(pt)
     return np.array(seleccionados)
 
-
 # --- AUDITORÍA MEJORADA DE YOLOV8 + VIGOR GLI + ALTIMETRÍA ---
 def auditar_malla_completa(
-    nodos_malla, geom_poly, modelo_yolo, dist_m=8.82, conf_yolo=0.18, ruta_tif=None, api_topo="", url_sat_activa=None
+    nodos_malla, geom_poly, modelo_yolo, dist_m=8.82, conf_yolo=0.18, ruta_tif=None, api_topo=""
 ):
     if not nodos_malla:
         return []
@@ -652,7 +590,7 @@ def auditar_malla_completa(
             crs_tif = src.crs if src.crs is not None else "EPSG:2202"
             m_px = float(abs(src.res[0]))
     else:
-        lienzo, bounds_wgs, zoom = _descargar_mosaico_satelite_robusto(geom_poly, url_template=url_sat_activa)
+        lienzo, bounds_wgs, zoom = _descargar_mosaico_satelite_robusto(geom_poly)
         arr = np.asarray(lienzo, dtype=np.uint8)
         lon_w, lat_s, lon_e, lat_n = bounds_wgs
         m_px = (156543.03392 * math.cos(math.radians((lat_n + lat_s) / 2.0))) / (2 ** zoom)
@@ -753,7 +691,6 @@ def auditar_malla_completa(
 
     return nodos_malla
 
-
 def construir_segmentos_malla(palmas_lista, max_m=12.5):
     if len(palmas_lista) < 3:
         return []
@@ -777,7 +714,6 @@ def construir_segmentos_malla(palmas_lista, max_m=12.5):
                 segs.append(([coords[a, 1], coords[a, 0]], [coords[b, 1], coords[b, 0]], round(d, 1)))
     return segs
 
-
 # --- INICIALIZACIÓN DE ESTADO ---
 if "init_ok" not in st.session_state:
     nube = cargar_nube()
@@ -792,13 +728,16 @@ if "init_ok" not in st.session_state:
     st.session_state.ang_calibrado = 11.5
     st.session_state.ruta_pt_subido = None
     st.session_state.ruta_tif_subido = None
-    st.session_state.menu_activo = "Capa"
-    st.session_state.ver_tabla_atributos = False
     st.session_state.init_ok = True
 
+# Garantizar variables nuevas aunque la sesión ya estuviera activa
+if "menu_activo" not in st.session_state:
+    st.session_state.menu_activo = "Capa"
+if "ver_tabla_atributos" not in st.session_state:
+    st.session_state.ver_tabla_atributos = False
+
 # --- BARRA DE MENÚ SUPERIOR FUNCIONAL ESTILO QGIS ---
-st.markdown('<div class="menu-bar-wrap">', unsafe_allow_html=True)
-m_cols = st.columns([0.8, 0.8, 0.7, 0.7, 0.9, 0.8, 0.8, 0.9, 2.6])
+m_cols = st.columns([0.85, 0.85, 0.75, 0.75, 0.95, 0.85, 0.85, 0.95, 2.5])
 menus_qgis = [
     ("Proyecto", "Proyecto"),
     ("Edición", "Edición"),
@@ -816,23 +755,19 @@ m_cols[8].markdown(
     "<div style='text-align:right; padding-top:4px; color:#0b4f8a; font-weight:700;'>*AgroPalma Pro — QGIS Desktop (EPSG:2202)</div>",
     unsafe_allow_html=True,
 )
-st.markdown("</div>", unsafe_allow_html=True)
 
-# Cargar catálogo de imágenes satelitales 2018 - 2026
-capas_sat = obtener_capas_satelitales_2018_2026()
+# Mapas base estándar
+capas_sat = obtener_mapas_base()
 nombres_capas = list(capas_sat.keys())
-capa_sat_activa = st.session_state.get("selector_anio_sat", nombres_capas[0])
-if capa_sat_activa not in capas_sat:
-    capa_sat_activa = nombres_capas[0]
 
 # --- BARRA DE HERRAMIENTAS SUPERIOR (TOOLBAR QGIS) ---
-tb1, tb2, tb3, tb4, tb5 = st.columns([1.9, 1.3, 1.0, 1.1, 0.9])
+tb1, tb2, tb3, tb4, tb5 = st.columns([1.8, 1.4, 1.0, 1.1, 0.9])
 with tb1:
     capa_sat_sel = st.selectbox(
-        "Satélite 2018-2026",
+        "Mapa Base",
         nombres_capas,
-        index=nombres_capas.index(capa_sat_activa),
-        key="selector_anio_sat",
+        index=0,
+        key="selector_mapa_base",
         label_visibility="collapsed",
     )
 with tb2:
@@ -1026,7 +961,6 @@ with col_docks:
                     conf_yolo=conf_yolo,
                     ruta_tif=st.session_state.ruta_tif_subido,
                     api_topo=OPENTOPO_KEY,
-                    url_sat_activa=capas_sat[capa_sat_sel],
                 )
             st.session_state.palmas = [p for p in st.session_state.palmas if p["lote"] != lote_act] + nodos_auditados
             st.rerun()
@@ -1081,10 +1015,10 @@ with col_canvas:
     if ver_satelite:
         folium.TileLayer(
             tiles=capas_sat[capa_sat_sel],
-            attr="Google / Esri Wayback",
-            name=f"Activa: {capa_sat_sel}",
+            attr="Google / Esri",
+            name=capa_sat_sel,
             max_zoom=22,
-            max_native_zoom=19,
+            max_native_zoom=20,
             show=True,
         ).add_to(m)
 
@@ -1093,10 +1027,10 @@ with col_canvas:
             continue
         folium.TileLayer(
             tiles=url_c,
-            attr="Esri World Imagery Wayback",
+            attr="Google / Esri",
             name=nombre_c,
             max_zoom=22,
-            max_native_zoom=19,
+            max_native_zoom=20,
             show=False,
         ).add_to(m)
 
@@ -1108,7 +1042,7 @@ with col_canvas:
             if not datos_l:
                 continue
             es_activo = (nom_l == lote_act)
-            folium.GeoJson(
+            geo_layer = folium.GeoJson(
                 datos_l["geojson"],
                 name=f"Lote: {nom_l}",
                 tooltip=f"{nom_l} ({datos_l.get('ha', 0)} ha)",
@@ -1119,6 +1053,8 @@ with col_canvas:
                     "fillOpacity": 0.04 if act else 0.0,
                 },
             ).add_to(m)
+            if es_activo:
+                m.fit_bounds(geo_layer.get_bounds())
 
     if ver_malla and 3 <= len(palmas_lote) <= 2500:
         fg_malla = folium.FeatureGroup(name="Malla Tresbolillo", show=True)
