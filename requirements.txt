@@ -17,3 +17,4 @@ rasterio
 ultralytics
 opencv-python-headless
 earthengine-api
+fpdf2

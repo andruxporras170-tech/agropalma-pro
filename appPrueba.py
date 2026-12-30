@@ -8,7 +8,6 @@ import tempfile
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import LocateControl
-from fpdf import FPDF
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -20,6 +19,12 @@ from skimage.feature import peak_local_max
 from skimage.filters import gaussian
 import streamlit as st
 from streamlit_folium import st_folium
+
+try:
+    from fpdf import FPDF
+    FPDF_DISPONIBLE = True
+except Exception:
+    FPDF_DISPONIBLE = False
 
 st.set_page_config(
     page_title="*AgroPalma Pro — Ing. Andrux Porras · QGIS REGVEN 19N",
@@ -551,6 +556,8 @@ def construir_segmentos_malla(palmas_lista, max_m=12.5):
 
 # --- EXPORTACIÓN DE MAPA CON LEYENDA Y LOGO EN PDF ---
 def generar_pdf_mapa_qgis(lote_nombre, info_lote, palmas_lista):
+    if not FPDF_DISPONIBLE:
+        return b""
     geom_wgs = gpd.read_file(BytesIO(info_lote["geojson"].encode("utf-8"))).geometry.iloc[0]
     minx, miny, maxx, maxy = geom_wgs.bounds
     pad_x = (maxx - minx) * 0.15
@@ -797,20 +804,23 @@ with top_m1:
                 st.success(f"✅ Guardado ({st.session_state.ultima_sync})")
 
         if lote_act in st.session_state.lotes_kml:
-            if st.button("🖨️ Preparar Plano PDF (QGIS)", use_container_width=True):
-                with st.spinner("Generando plano cartográfico PDF..."):
-                    st.session_state["pdf_listo"] = generar_pdf_mapa_qgis(
-                        lote_act, st.session_state.lotes_kml[lote_act], palmas_lote
+            if FPDF_DISPONIBLE:
+                if st.button("🖨️ Preparar Plano PDF (QGIS)", use_container_width=True):
+                    with st.spinner("Generando plano cartográfico PDF..."):
+                        st.session_state["pdf_listo"] = generar_pdf_mapa_qgis(
+                            lote_act, st.session_state.lotes_kml[lote_act], palmas_lote
+                        )
+                if st.session_state.get("pdf_listo"):
+                    st.download_button(
+                        "📥 Descargar Plano PDF",
+                        data=st.session_state["pdf_listo"],
+                        file_name=f"Plano_QGIS_{lote_act}_EPSG2202.pdf",
+                        mime="application/pdf",
+                        type="primary",
+                        use_container_width=True,
                     )
-            if st.session_state.get("pdf_listo"):
-                st.download_button(
-                    "📥 Descargar Plano PDF",
-                    data=st.session_state["pdf_listo"],
-                    file_name=f"Plano_QGIS_{lote_act}_EPSG2202.pdf",
-                    mime="application/pdf",
-                    type="primary",
-                    use_container_width=True,
-                )
+            else:
+                st.caption("Agrega `fpdf2` a requirements.txt para habilitar PDF.")
 
         if palmas_lote:
             df_out = pd.DataFrame(palmas_lote)
