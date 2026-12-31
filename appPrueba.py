@@ -1563,7 +1563,7 @@ with col_canvas:
 
     LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
 
-       colores_capa = {
+    colores_capa = {
         "NDVI · Vigor General": "#22c55e",
         "NDRE · Clorofila / Borde Rojo": "#84cc16",
         "NDWI · Humedad Foliar": "#0ea5e9",
