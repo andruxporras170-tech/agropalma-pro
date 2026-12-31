@@ -1686,42 +1686,78 @@ def exportar_informe_pdf(rep):
         palmas_base = int(rep.get("palmas_calc", rep.get("activas", 0) or round(rep.get("ha", 1.0) * 143)))
         ruta_logo = obtener_ruta_logo()
 
+                def _recortar_margen_blanco(ruta_img, nombre_tmp):
+            try:
+                im = Image.open(ruta_img).convert("RGB")
+                gray = im.convert("L")
+                mask = gray.point(lambda p: 255 if p < 245 else 0)
+                bbox = mask.getbbox()
+                if bbox:
+                    im = im.crop(bbox)
+                out = os.path.join(tempfile.gettempdir(), nombre_tmp)
+                im.save(out, format="PNG")
+                return out
+            except Exception:
+                return ruta_img
+
+        logo_izq_clean = _recortar_margen_blanco(ruta_logo, "logo_izq_clean.png") if ruta_logo else None
+        ruta_rspo_raw = _buscar_img_proyecto("logo_rspo")
+        logo_der_clean = _recortar_margen_blanco(ruta_rspo_raw, "logo_der_clean.png") if ruta_rspo_raw else None
+
         def dibujar_encabezado(titulo_pag, subtitulo_pag):
+            y_h, h_h = 8, 22
+            # 1. Cuerpo Central Azul Corporativo
             pdf.set_fill_color(11, 79, 138)
-            pdf.rect(10, 8, 195, 21, style="F")
-            if ruta_logo and os.path.exists(ruta_logo):
-                pdf.image(ruta_logo, x=12, y=9.5, w=16.5)
+            pdf.rect(10, y_h, 195, h_h, style="F")
 
-            pdf.set_xy(31, 9.5)
-            pdf.set_font("Helvetica", "B", 9.6)
-            pdf.set_text_color(255, 255, 255)
-            pdf.cell(141, 5.2, _limpiar_pdf(titulo_pag), ln=False)
+            # 2. Ala Izquierda Integrada (Logo AgroPalma / Ing. Andrux)
+            pdf.set_fill_color(255, 255, 255)
+            pdf.rect(10, y_h, 23, h_h, style="F")
+            pdf.set_fill_color(21, 128, 61)
+            pdf.rect(33, y_h, 0.9, h_h, style="F")
+            if logo_izq_clean and os.path.exists(logo_izq_clean):
+                pdf.image(logo_izq_clean, x=12.0, y=y_h + 1.5, w=19.0, h=19.0)
 
-            ruta_rspo = _buscar_img_proyecto("logo_rspo")
-            if ruta_rspo:
+            # 3. Ala Derecha Integrada (Logo Oficial RSPO)
+            if logo_der_clean and os.path.exists(logo_der_clean):
                 pdf.set_fill_color(255, 255, 255)
-                pdf.rect(175, 9.5, 27, 18, style="F")
-                pdf.image(ruta_rspo, x=176, y=10.2, w=25, h=16.6)
+                pdf.rect(179, y_h, 26, h_h, style="F")
+                pdf.set_fill_color(21, 128, 61)
+                pdf.rect(178.1, y_h, 0.9, h_h, style="F")
+                pdf.image(logo_der_clean, x=181.5, y=y_h + 1.5, w=21.0, h=19.0)
+                w_centro = 141
             else:
                 pdf.set_fill_color(21, 128, 61)
-                pdf.rect(167, 9.5, 35, 17, style="F")
-                pdf.set_xy(168, 12.8)
+                pdf.rect(171, y_h, 34, h_h, style="F")
+                pdf.set_xy(172, y_h + 4.5)
                 pdf.set_font("Helvetica", "B", 6.8)
                 pdf.set_text_color(255, 255, 255)
-                pdf.multi_cell(33, 3.5, "MARCO RSPO P&C\nSostenibilidad &\nAgricultura 4.0", align="C")
+                pdf.multi_cell(32, 3.6, "MARCO RSPO P&C\nSostenibilidad &\nAgricultura 4.0", align="C")
+                w_centro = 134
 
-            pdf.set_xy(31, 15.8)
-            pdf.set_font("Helvetica", "", 7.8)
+            # 4. Textos Centrales
+            pdf.set_xy(36, y_h + 2.2)
+            pdf.set_font("Helvetica", "B", 9.6)
+            pdf.set_text_color(255, 255, 255)
+            pdf.cell(w_centro, 5.2, _limpiar_pdf(titulo_pag), ln=False)
+
+            pdf.set_xy(36, y_h + 8.6)
+            pdf.set_font("Helvetica", "", 7.9)
             pdf.set_text_color(219, 234, 254)
-            pdf.cell(141, 4.2, _limpiar_pdf(subtitulo_pag), ln=True)
+            pdf.cell(w_centro, 4.3, _limpiar_pdf(subtitulo_pag), ln=True)
 
-            pdf.set_x(31)
-            pdf.set_font("Helvetica", "", 7.3)
+            pdf.set_x(36)
+            pdf.set_font("Helvetica", "", 7.4)
             info_sub = (
                 f"Ing. Andrux Porras | {lote_limpio} ({rep.get('ha', 0)} ha) | {cult_limpio} | "
                 f"Meta: {rep.get('meta_rff', 24)} t RFF/ha | {rep['fecha']}"
             )
-            pdf.cell(141, 4.0, _limpiar_pdf(info_sub), ln=True)
+            pdf.cell(w_centro, 4.2, _limpiar_pdf(info_sub), ln=True)
+
+            # 5. Marco exterior unificado alrededor de todo el encabezado
+            pdf.set_draw_color(11, 79, 138)
+            pdf.set_line_width(0.4)
+            pdf.rect(10, y_h, 195, h_h, style="D")
 
         def dibujar_pie(num_pag):
             pdf.set_xy(10, 265)
