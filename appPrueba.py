@@ -1422,12 +1422,28 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
             st.caption(f"📌 **{nt['fecha']}**: {nt['nota']}")
 
 # ==============================================================================
-# 4C. MÓDULO DE INFORME TÉCNICO AGRONÓMICO, NUTRICIÓN Y EXPORTACIÓN (PDF / EXCEL / KML)
+# 4C. MÓDULO DE INFORME TÉCNICO AGRONÓMICO, NUTRICIÓN Y EXPORTACIÓN (PDF 3 PÁG / EXCEL / KML)
 # ==============================================================================
+def _limpiar_pdf(texto):
+    reemplazos = {
+        "·": "-", "•": "-", "—": "-", "–": "-",
+        "á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u",
+        "Á": "A", "É": "E", "Í": "I", "Ó": "O", "Ú": "U",
+        "ñ": "n", "Ñ": "N", "ü": "u", "Ü": "U", "°": " deg",
+    }
+    s = str(texto)
+    for k, v in reemplazos.items():
+        s = s.replace(k, v)
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
 def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
     lat_c = info_l.get("lat", palmas_lote[0]["lat"] if palmas_lote else 8.9115)
     lon_c = info_l.get("lon", palmas_lote[0]["lon"] if palmas_lote else -71.6512)
     ha_lote = float(info_l.get("ha", round(len(palmas_lote) / 143.0, 2) if palmas_lote else 1.0))
+
+    cultivar = st.session_state.get("sel_cultivar_palma", "Elaeis guineensis")
+    meta_rff = float(st.session_state.get("in_meta_rff", 24.0))
 
     sanas = len([p for p in palmas_lote if p["estado"] == "Sana"])
     resiembras = len([p for p in palmas_lote if p["estado"] == "Resiembra"])
@@ -1435,109 +1451,193 @@ def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
     total_pos = len(palmas_lote)
     activas = sanas + resiembras
     pct_falla = round((fallas / total_pos) * 100, 1) if total_pos > 0 else 0.0
-    densidad = round(activas / ha_lote, 1) if ha_lote > 0 else 143.0
+    dens_ref = 128.0 if "OxG" in cultivar else 143.0
+    densidad = round(activas / ha_lote, 1) if ha_lote > 0 and activas > 0 else dens_ref
 
-    if lote_act in st.session_state.lotes_kml and info_l.get("geojson"):
-        geom_p = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
-        idx_v = calcular_indices_espectrales_lote(geom_p, palmas_lote)
-    else:
-        idx_v = {"NDVI": 0.69, "NDRE": 0.58, "NDWI": 0.38, "Clre": 2.02, "MCARI": 0.51, "fecha_img": "Reciente"}
+    idx_v = st.session_state.get("s2_activo_cache")
+    if not idx_v:
+        if lote_act in st.session_state.lotes_kml and info_l.get("geojson"):
+            geom_p = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
+            idx_v = calcular_indices_espectrales_lote(geom_p, palmas_lote)
+        else:
+            idx_v = {"NDVI": 0.56, "NDRE": 0.43, "NDWI": 0.26, "Clre": 1.55, "MCARI": 0.07, "fecha_img": "Reciente"}
 
     suelo = obtener_soilgrids_isric(lat_c, lon_c)
     nasa = obtener_nasa_power_lote(lat_c, lon_c)
     clima = obtener_clima_openmeteo_local(lat_c, lon_c)
 
     eto_hoy, bal_30d, lluvia_30d = 4.1, -45.0, 80.0
+    prob_lluvia_max = 0
     if clima and "daily" in clima:
         lluv = clima["daily"].get("precipitation_sum", [])
         et_l = clima["daily"].get("et0_fao_evapotranspiration", [])
+        probs = clima["daily"].get("precipitation_probability_max", [])
         idx_h = min(30, len(lluv) - 1)
         lluvia_30d = round(sum(x or 0.0 for x in lluv[:idx_h]), 1)
         et_30d = round(sum(x or 4.0 for x in et_l[:idx_h]), 1)
         bal_30d = round(lluvia_30d - et_30d, 1)
         if len(et_l) > idx_h and et_l[idx_h] is not None:
             eto_hoy = round(float(et_l[idx_h]), 1)
+        if len(probs) > idx_h:
+            prob_lluvia_max = max([p or 0 for p in probs[idx_h:idx_h + 3]])
 
-    diag_vigor = (
-        "Vigor alto y dosel cerrado óptimo."
-        if idx_v["NDVI"] >= 0.75
-        else ("Vigor moderado con espacios abiertos o estrés leve." if idx_v["NDVI"] >= 0.62 else "Vigor bajo; requiere recuperación foliar y resiembra.")
-    )
-    diag_clorofila = (
-        "Buena concentración de clorofila y nitrógeno foliar."
-        if idx_v["NDRE"] >= 0.62 and idx_v["Clre"] >= 2.1
-        else "Clorofila moderada/baja (NDRE/Clre); indica necesidad de refuerzo en Nitrógeno (N), Magnesio (Mg) y Boro (B)."
-    )
-    diag_agua = (
-        f"Déficit hídrico acumulado de {bal_30d} mm en 30 días (ETo {eto_hoy} mm/d); prioridad en retención de humedad y Potasio (K) para regulación estomática."
-        if bal_30d < -30
-        else f"Balance hídrico estable ({bal_30d} mm en 30 días); condiciones favorables para absorción radicular."
-    )
+    # 1. Diagnóstico espectral calibrado con MPOB Malasia / IOPRI-GAPKI Indonesia / Cenipalma + RSPO
+    if idx_v["NDVI"] >= 0.76:
+        diag_vigor = (
+            f"Dosel muy saludable (NDVI {idx_v['NDVI']} >= 0.76, estandar PTPN/MPOB): "
+            f"cierre de copa optimo e intercepcion maxima de radiacion ({nasa['rad']} MJ/m2). Cumple RSPO Criterio 7.1."
+        )
+    elif idx_v["NDVI"] >= 0.55:
+        diag_vigor = (
+            f"Cobertura intermedia (NDVI {idx_v['NDVI']} < 0.76 optimo asiatico): lote establecido con margen de cierre "
+            f"de copa; inspeccionar claros puntuales y validar Hoja 17 sin expandir frontera agricola (RSPO P7)."
+        )
+    else:
+        diag_vigor = (
+            f"Alerta de vigor bajo (NDVI {idx_v['NDVI']}): fuera del rango optimo (0.76-0.85). "
+            f"Verificar focos tempranos de pudricion basal/cogollo, compactacion o desfoliacion mediante MIP (RSPO 7.2)."
+        )
+
+    ref_k_hoja17 = "0.70% M.S." if "OxG" in cultivar else "1.00% M.S."
+    if idx_v["NDRE"] >= 0.55 and idx_v["Clre"] >= 2.0:
+        diag_clorofila = (
+            f"Borde Rojo optimo (NDRE {idx_v['NDRE']} | CIre {idx_v['Clre']}): alta actividad fotosintetica "
+            f"y concentracion estable de N, K y Mg en estrato medio (Hoja 17 - Cenipalma / MPOB)."
+        )
+    else:
+        diag_clorofila = (
+            f"Alerta en Red Edge (NDRE {idx_v['NDRE']} | CIre {idx_v['Clre']}): modelos de Malasia (MPOB) e Indonesia "
+            f"vinculan caida de B05-B07 con deficit de Mg (R2=0.76), K (R2=0.65) y N (R2=0.60). Ref. K Hoja 17: {ref_k_hoja17}."
+        )
+
+    if bal_30d < -30 or idx_v["NDWI"] < 0.32:
+        diag_agua = (
+            f"Estres hidrico temprano en SWIR (NDWI {idx_v['NDWI']} | Bal. 30d: {bal_30d} mm): GAPKI Indonesia y Cenipalma "
+            f"demuestran que SWIR cae antes que NDVI, reduciendo absorcion de N (-78%) y K (-57%). Demanda: 350-385 L/palma/dia."
+        )
+    else:
+        diag_agua = (
+            f"Turgencia foliar optima en SWIR (NDWI {idx_v['NDWI']} | Bal. 30d: {bal_30d} mm): "
+            f"humedad favorable para transporte estomatico y llenado de RFF (350-385 L/palma/dia - RSPO Criterio 7.7)."
+        )
+
     diag_suelo = (
-        f"Suelo {suelo['clase']} ({suelo['arcilla']}% arcilla, pH {suelo['ph']}, C.Org {suelo['soc']} g/kg). "
-        + ("pH ligeramente ácido: conviene fraccionar fuentes nitrogenadas y aportar calcio/magnesio (dolomita o kieserita) para evitar bloqueo de fósforo." if suelo["ph"] < 5.8 else "pH adecuado para disponibilidad de macronutrientes.")
+        f"Textura {suelo['clase']} ({suelo['arcilla']}% arcilla, pH {suelo['ph']}, C.Org {suelo['soc']} g/kg). "
+        + (
+            "Acidez moderada (pH < 5.8): aplicar enmienda magnesica/calcica para evitar bloqueo de P y equilibrar (Ca+Mg)/K (RSPO 7.4)."
+            if suelo["ph"] < 5.8
+            else "pH en rango ideal (5.5-6.5) para disponibilidad nutricional y conservacion de fertilidad del suelo (RSPO 7.4)."
+        )
     )
 
-    palmas_calc = activas if activas > 0 else int(round(ha_lote * 143))
-    factor_k = 1.15 if bal_30d < -40 else 1.0
-    factor_n = 1.12 if idx_v["NDRE"] < 0.60 else 1.0
+    if bal_30d < -60 or idx_v["NDWI"] < 0.28:
+        humedad_cc_pct = 42
+        estado_hum_suelo = "SECO (< 50% CC) - SUSPENDER APLICACION EDAFICA SIN RIEGO/LLUVIA"
+    elif bal_30d > 60:
+        humedad_cc_pct = 105
+        estado_hum_suelo = "SATURADO (> 100% CC) - DRENAR ANTES DE FERTILIZAR (EVITAR ESCORRENTIA RSPO)"
+    else:
+        humedad_cc_pct = 80
+        estado_hum_suelo = "OPTIMO (70% - 90% CC) - MOMENTO IDEAL DE APLICACION"
+
+    # 2. Plan de fertilización edáfica
+    palmas_calc = activas if activas > 0 else int(round(ha_lote * dens_ref))
+    n_req_g = int(round(((meta_rff * 3.1) / dens_ref) * 1000 / 0.46))
+    if idx_v["NDRE"] < 0.50:
+        n_req_g = int(round(n_req_g * 1.12))
+    n_req_g = min(max(n_req_g, 900), 1800)
+
+    k_factor_cultivar = 0.85 if "OxG" in cultivar else 1.0
+    k_req_g = int(round(((meta_rff * 4.5 * k_factor_cultivar) / dens_ref) * 1000 / 0.60))
+    if bal_30d < -35 or idx_v["NDWI"] < 0.30:
+        k_req_g = int(round(k_req_g * 1.10))
+    k_req_g = min(max(k_req_g, 1200), 2600)
+
+    mg_req_g = 800 if suelo["ph"] < 5.8 else 650
 
     plan_edafico = [
         {
-            "Fuente / Nutriente": "Urea / Nitrato de Amonio (N)",
-            "Dosis_g_palma": int(round(1200 * factor_n)),
-            "Total_Lote_kg": round((1200 * factor_n * palmas_calc) / 1000.0, 1),
-            "Justificacion": f"Ajustado por NDRE={idx_v['NDRE']} y Clre={idx_v['Clre']} en suelo {suelo['clase']}.",
+            "Fuente / Nutriente": "Urea 46% o Nitrato Amonio",
+            "Dosis_g_palma": n_req_g,
+            "Total_Lote_kg": round((n_req_g * palmas_calc) / 1000.0, 1),
+            "Justificacion": "Zona 3 (2.5-4.5 m): borde externo plato y palera; fraccionar en 3 dosis humedas (RSPO 7.4)",
         },
         {
-            "Fuente / Nutriente": "Muriato de Potasio - KCl (K2O)",
-            "Dosis_g_palma": int(round(1800 * factor_k)),
-            "Total_Lote_kg": round((1800 * factor_k * palmas_calc) / 1000.0, 1),
-            "Justificacion": f"Refuerzo osmótico por balance hídrico ({bal_30d} mm) y ETo ({eto_hoy} mm/d).",
+            "Fuente / Nutriente": "Muriato de Potasio (KCl 60%)",
+            "Dosis_g_palma": k_req_g,
+            "Total_Lote_kg": round((k_req_g * palmas_calc) / 1000.0, 1),
+            "Justificacion": f"Zona 3 (palera/raices activas); balance hidrico y llenado RFF (Ref. K: {ref_k_hoja17})",
         },
         {
-            "Fuente / Nutriente": "Kieserita / Sulfato de Magnesio (MgO + S)",
-            "Dosis_g_palma": 750,
-            "Total_Lote_kg": round((750 * palmas_calc) / 1000.0, 1),
-            "Justificacion": f"Núcleo de clorofila para elevar MCARI ({idx_v['MCARI']}) y fotosíntesis (Rad. {nasa['rad']} MJ/m²).",
+            "Fuente / Nutriente": "Kieserita (27% MgO, 22% S)",
+            "Dosis_g_palma": mg_req_g,
+            "Total_Lote_kg": round((mg_req_g * palmas_calc) / 1000.0, 1),
+            "Justificacion": f"Zona 3 (borde de plato); relacion cationica (Ca+Mg)/K y clorofila CIre ({idx_v['Clre']})",
         },
         {
-            "Fuente / Nutriente": "Borax Granular (B 11%)",
+            "Fuente / Nutriente": "Borax Granular (B 11% - 14%)",
             "Dosis_g_palma": 120,
             "Total_Lote_kg": round((120 * palmas_calc) / 1000.0, 1),
-            "Justificacion": "Prevención de deformación de flecha y cuajado de racimos.",
+            "Justificacion": "Zona 2 (1.0-2.5 m plato limpio); previene hoja pequena/gancho y aborto floral",
         },
         {
-            "Fuente / Nutriente": "Enmienda Calcárea / Dolomita",
+            "Fuente / Nutriente": "Cal Dolomita / Roca Fosforica",
             "Dosis_g_palma": 1000 if suelo["ph"] < 5.8 else 400,
             "Total_Lote_kg": round(((1000 if suelo["ph"] < 5.8 else 400) * palmas_calc) / 1000.0, 1),
-            "Justificacion": f"Corrección progresiva de pH ({suelo['ph']}) en capa arable 0–30 cm.",
+            "Justificacion": f"Zona 2 (1.0-2.5 m); corrige pH ({suelo['ph']}) y aporta Ca/Mg; separar 30d de Urea",
         },
     ]
 
+    # 3. Programa foliar adaptado al clima real del lote con Agrotin SL
+    temp_act = nasa.get("temp", 28.0)
+    rh_act = nasa.get("rh", 75.0)
+    if prob_lluvia_max >= 55:
+        coadyuvante_rec = "1. Agrotin SL (300 ml) + Siliconado"
+        dosis_coady = "300 ml + 100 ml"
+        horario_app = "6:00-9:30 AM (min. 2h sin lluvia)"
+        funcion_coady = "Fijador antilavado + absorcion estomatica ultra-rapida (<30 min) ante lluvias proximas"
+    elif temp_act >= 31.0 or rh_act < 62.0 or bal_30d < -40:
+        coadyuvante_rec = "1. Agrotin SL + Aceite Vegetal"
+        dosis_coady = "250 ml + 500 cc"
+        horario_app = "6:00-8:30 AM / 4:30-6:00 PM"
+        funcion_coady = "Antievaporante y rompe cera cuticular; evita cristalizacion por calor y regula pH (6.5-7.0)"
+    else:
+        coadyuvante_rec = "1. Coadyuvante: Agrotin SL"
+        dosis_coady = "300 ml - 1.0 L"
+        horario_app = "6:30-10:30 AM / 3:30-5:30 PM"
+        funcion_coady = "Regula pH del agua (6.5-7.0), rompe tension superficial en hoja cerosa y evita floculacion"
+
     plan_foliar = [
         {
-            "Producto Foliar": "Boro + Zinc Quelatado (B + Zn)",
-            "Dosis_por_200L": "400 cc + 300 g",
-            "Frecuencia": "Cada 30 días (2 ciclos)",
-            "Objetivo": f"Activar meristemo apical y elongación foliar (NDWI={idx_v['NDWI']}).",
+            "Producto Foliar": coadyuvante_rec,
+            "Dosis_por_200L": dosis_coady,
+            "Frecuencia": horario_app,
+            "Objetivo": funcion_coady,
         },
         {
-            "Producto Foliar": "Nitrógeno Foliar + Magnesio + Aminoácidos",
-            "Dosis_por_200L": "1.5 L + 1.0 kg",
-            "Frecuencia": "Cada 21 días en resiembras y zonas bajas",
-            "Objetivo": f"Recuperar índice clorofílico Clre ({idx_v['Clre']}) sin quemar follaje.",
+            "Producto Foliar": "2. Octaborato / Boro + Zinc Quelatado",
+            "Dosis_por_200L": "400 g + 300 cc",
+            "Frecuencia": "Cada 30 dias (2 ciclos)",
+            "Objetivo": "Con Agrotin cruza cuticula cerosa: activa meristemo apical (flecha) y viabilidad de polen",
         },
         {
-            "Producto Foliar": "Fosfito de Potasio (0-30-20)",
-            "Dosis_por_200L": "1.0 L",
-            "Frecuencia": "Pre-lluvias o estrés hídrico",
-            "Objetivo": f"Inducción de defensa y tolerancia hídrica (HR {nasa['rh']}%).",
+            "Producto Foliar": "3. Sulfato Magnesio + Urea Baja Biuret",
+            "Dosis_por_200L": "1.5 kg + 1.0 kg",
+            "Frecuencia": "Cada 21 dias en zonas bajas",
+            "Objetivo": f"El surfactante evita cristalizacion de sales; eleva clorofila CIre ({idx_v['Clre']}) rapidamente",
+        },
+        {
+            "Producto Foliar": "4. Fosfito de Potasio + Silicio",
+            "Dosis_por_200L": "1.0 L + 500 cc",
+            "Frecuencia": "Ciclo critico / estres",
+            "Objetivo": f"Refuerza pared celular y cierre estomatico ante deficit hidrico ({bal_30d} mm)",
         },
     ]
 
     return {
         "lote": lote_act,
+        "cultivar": cultivar,
+        "meta_rff": meta_rff,
         "fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "ha": ha_lote,
         "sanas": sanas,
@@ -1547,12 +1647,15 @@ def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
         "activas": activas,
         "pct_falla": pct_falla,
         "densidad": densidad,
+        "palmas_calc": palmas_calc,
         "indices": idx_v,
         "suelo": suelo,
         "nasa": nasa,
         "eto_hoy": eto_hoy,
         "bal_30d": bal_30d,
         "lluvia_30d": lluvia_30d,
+        "humedad_cc_pct": humedad_cc_pct,
+        "estado_hum_suelo": estado_hum_suelo,
         "diag_vigor": diag_vigor,
         "diag_clorofila": diag_clorofila,
         "diag_agua": diag_agua,
@@ -1560,6 +1663,7 @@ def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
         "plan_edafico": plan_edafico,
         "plan_foliar": plan_foliar,
     }
+
 
 def _dibujar_infografia_palma_pdf(rep):
     """Pagina 1: Esquema Fisiologico Completo de Palma + Textura/pH de Suelo + Balance Hidrico."""
@@ -1631,7 +1735,7 @@ def _dibujar_infografia_palma_pdf(rep):
         y_leg += 30
 
     draw.line([505, 225, 895, 225], fill=(226, 232, 240), width=2)
-    draw.text((505, 238), f"pH Suelo: {s['ph']}   |   C. Organico: {s['soc']} g/kg ({s['clase']})", fill=(15, 23, 42))
+    draw.text((505, 238), f"pH Suelo: {s['ph']}   |   C. Organico: {s['soc']} g/kg ({_limpiar_pdf(s['clase'])})", fill=(15, 23, 42))
     draw.rectangle([505, 270, 895, 290], fill=(254, 202, 202))
     draw.rectangle([585, 270, 750, 290], fill=(134, 239, 172))
     ph_x = int(505 + min(max((s["ph"] - 4.0) / 4.0, 0.0), 1.0) * 390)
@@ -1787,146 +1891,304 @@ def _dibujar_guia_edafica_humedad_pdf(rep):
     img.save(tmp_path2, format="PNG")
     return tmp_path2
 
-def exportar_informe_excel(rep, palmas_lote):
-    buf = BytesIO()
-    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
-    df_resumen = pd.DataFrame([
-        {"Parametro": "Lote", "Valor": rep["lote"]},
-        {"Parametro": "Fecha Informe", "Valor": rep["fecha"]},
-        {"Parametro": "Area Neta (ha)", "Valor": rep["ha"]},
-        {"Parametro": "Palmas Activas", "Valor": rep["activas"]},
-        {"Parametro": "Fallas (%)", "Valor": f"{rep['fallas']} ({rep['pct_falla']}%)"},
-        {"Parametro": "NDVI / NDRE / NDWI", "Valor": f"{idx['NDVI']} / {idx['NDRE']} / {idx['NDWI']}"},
-        {"Parametro": "Clre / MCARI", "Valor": f"{idx['Clre']} / {idx['MCARI']}"},
-        {"Parametro": "Textura Suelo (ISRIC 0-30cm)", "Valor": f"{s['clase']} (Arc {s['arcilla']}%, Lim {s['limo']}%, Are {s['arena']}%)"},
-        {"Parametro": "pH / Carbono Organico", "Valor": f"{s['ph']} / {s['soc']} g/kg"},
-        {"Parametro": "NASA POWER Rad / HR / ETo", "Valor": f"{n['rad']} MJ/m2 | {n['rh']}% | {rep['eto_hoy']} mm/d"},
-        {"Parametro": "Balance Hidrico 30 dias", "Valor": f"{rep['bal_30d']} mm"},
-        {"Parametro": "Diagnostico Vigor", "Valor": rep["diag_vigor"]},
-        {"Parametro": "Diagnostico Clorofila", "Valor": rep["diag_clorofila"]},
-        {"Parametro": "Diagnostico Hidrico", "Valor": rep["diag_agua"]},
-        {"Parametro": "Diagnostico Suelo", "Valor": rep["diag_suelo"]},
-    ])
-    df_edafico = pd.DataFrame(rep["plan_edafico"])
-    df_foliar = pd.DataFrame(rep["plan_foliar"])
 
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df_resumen.to_excel(writer, sheet_name="Diagnostico_Lote", index=False)
-        df_edafico.to_excel(writer, sheet_name="Nutricion_Edafica", index=False)
-        df_foliar.to_excel(writer, sheet_name="Nutricion_Foliar", index=False)
-        if palmas_lote:
-            pd.DataFrame(palmas_lote).to_excel(writer, sheet_name="Conteo_Palmas_2202", index=False)
+def exportar_informe_pdf(rep):
+    if not FPDF_DISPONIBLE:
+        return b""
+    try:
+        pdf = FPDF(orientation="P", unit="mm", format="Letter")
+        pdf.set_left_margin(10)
+        pdf.set_right_margin(10)
+        pdf.set_auto_page_break(auto=False)
 
-    return buf.getvalue()
+        lote_limpio = _limpiar_pdf(rep.get("lote", "Lote"))
+        cult_limpio = _limpiar_pdf(rep.get("cultivar", "Elaeis guineensis"))
+        palmas_base = int(rep.get("palmas_calc", rep.get("activas", 0) or round(rep.get("ha", 1.0) * 143)))
+        ruta_logo = obtener_ruta_logo()
 
-def exportar_informe_kml(rep, info_l, palmas_lote):
-    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
-    desc_html = (
-        f"<![CDATA["
-        f"<h3>Informe Tecnico Lote {rep['lote']} ({rep['ha']} ha)</h3>"
-        f"<p><b>Indices:</b> NDVI={idx['NDVI']} | NDRE={idx['NDRE']} | NDWI={idx['NDWI']} | Clre={idx['Clre']} | MCARI={idx['MCARI']}</p>"
-        f"<p><b>Suelo ISRIC:</b> {s['clase']} (pH {s['ph']}, Arcilla {s['arcilla']}%)</p>"
-        f"<p><b>Clima:</b> Rad {n['rad']} MJ/m2 | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm</p>"
-        f"<p><b>Diagnostico:</b> {rep['diag_vigor']} {rep['diag_clorofila']} {rep['diag_agua']}</p>"
-        f"]]>"
-    )
+        def dibujar_encabezado_pagina(titulo_pag, subtitulo_pag):
+            pdf.set_fill_color(11, 79, 138)
+            pdf.rect(10, 8, 195, 22, style="F")
+            if ruta_logo and os.path.exists(ruta_logo):
+                pdf.image(ruta_logo, x=12, y=10, w=17)
 
-    kml_parts = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<kml xmlns="http://opengis.net">',
-        "<Document>",
-        f"<name>AgroPalma_{rep['lote']}_Informe_Nutricional</name>",
-        '<Style id="sana"><IconStyle><color>ff76e600</color><scale>0.6</scale></IconStyle></Style>',
-        '<Style id="falla"><IconStyle><color>ff4417ff</color><scale>0.7</scale></IconStyle></Style>',
-        '<Style id="resiembra"><IconStyle><color>ff15ccfa</color><scale>0.6</scale></IconStyle></Style>',
-        '<Style id="polyLote"><LineStyle><color>ff1e1eff</color><width>3</width></LineStyle><PolyStyle><color>3322c55e</color></PolyStyle></Style>',
-    ]
+            pdf.set_xy(32, 10)
+            pdf.set_font("Helvetica", "B", 11.0)
+            pdf.set_text_color(255, 255, 255)
+            pdf.cell(133, 5.5, _limpiar_pdf(titulo_pag), ln=False)
 
-    if info_l.get("geojson"):
-        try:
-            geom = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
-            poly = geom if geom.geom_type == "Polygon" else list(geom.geoms)[0]
-            coords_str = " ".join([f"{x},{y},0" for x, y in poly.exterior.coords])
-            kml_parts.append(
-                f"<Placemark><name>Lote {rep['lote']} (NDVI {idx['NDVI']})</name>"
-                f"<description>{desc_html}</description><styleUrl>#polyLote</styleUrl>"
-                f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
-                f"</Placemark>"
+            pdf.set_fill_color(21, 128, 61)
+            pdf.rect(167, 10, 35, 17, style="F")
+            pdf.set_xy(168, 11.2)
+            pdf.set_font("Helvetica", "B", 7.0)
+            pdf.set_text_color(255, 255, 255)
+            pdf.multi_cell(33, 3.5, "MARCO RSPO P&C\nSostenibilidad &\nAgricultura 4.0", align="C")
+
+            pdf.set_xy(32, 16.5)
+            pdf.set_font("Helvetica", "", 8.0)
+            pdf.set_text_color(219, 234, 254)
+            pdf.cell(133, 4.5, _limpiar_pdf(subtitulo_pag), ln=True)
+
+            pdf.set_x(32)
+            pdf.set_font("Helvetica", "", 7.5)
+            info_sub = (
+                f"Ing. Andrux Porras | {lote_limpio} ({rep.get('ha', 0)} ha) | {cult_limpio} | "
+                f"Meta: {rep.get('meta_rff', 24)} t RFF/ha | {rep.get('fecha', '')}"
             )
-        except Exception:
-            pass
+            pdf.cell(133, 4.2, _limpiar_pdf(info_sub), ln=True)
 
-    for p in palmas_lote:
-        st_id = "sana" if p["estado"] == "Sana" else ("falla" if p["estado"] == "Falla" else "resiembra")
-        kml_parts.append(
-            f"<Placemark><name>{p['id']} ({p['estado']})</name>"
-            f"<description>Lote: {p['lote']} | Este: {p.get('este_x','')} | Norte: {p.get('norte_y','')}</description>"
-            f"<styleUrl>#{st_id}</styleUrl>"
-            f"<Point><coordinates>{p['lon']},{p['lat']},0</coordinates></Point></Placemark>"
+        def dibujar_pie_pagina(num_pag):
+            pdf.set_xy(10, 263)
+            pdf.set_font("Helvetica", "I", 7.5)
+            pdf.set_text_color(100, 116, 139)
+            pie = f"Pagina {num_pag} de 3 | AgroPalma Pro 4.0 - Ing. Agr. Andrux Porras | Lote: {lote_limpio} (REGVEN 19N - EPSG:2202)"
+            pdf.cell(195, 4, _limpiar_pdf(pie), align="C")
+
+        # =====================================================================
+        # PAGINA 1: TELEDETECCION MULTIESPECTRAL & FISIOLOGIA
+        # =====================================================================
+        pdf.add_page()
+        dibujar_encabezado_pagina(
+            "AGROPALMA PRO 4.0 - TELEDETECCION MULTIESPECTRAL & FISIOLOGIA",
+            "Diagnostico Satelital Sentinel-2 L2A, Perfil de Suelo ISRIC (0-30 cm) y Balance Hidrico",
         )
 
-    kml_parts.append("</Document></kml>")
-    return "\n".join(kml_parts).encode("utf-8")
+        idx = rep["indices"]
+        tarjetas = [
+            ("NDVI (Vigor Dosel)", idx["NDVI"], 0.85, 0.72, 0.50),
+            ("NDRE (Red Edge)", idx["NDRE"], 0.75, 0.55, 0.38),
+            ("NDWI (SWIR Agua)", idx["NDWI"], 0.60, 0.35, 0.25),
+            ("CIre (Clorofila)", idx["Clre"], 3.00, 2.00, 1.40),
+        ]
+        y_card, w_card = 33, 46.5
+        for i, (titulo, val, max_v, opt_v, med_v) in enumerate(tarjetas):
+            x_c = 10 + i * (w_card + 3)
+            if val >= opt_v:
+                rgb_st, est_txt = (22, 163, 74), "OPTIMO"
+            elif val >= med_v:
+                rgb_st, est_txt = (217, 119, 6), "MODERADO"
+            else:
+                rgb_st, est_txt = (220, 38, 38), "ATENCION"
 
-def renderizar_dock_informe_nutricion(lote_act, info_l, palmas_lote):
-    rep = generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote)
+            pdf.set_fill_color(248, 250, 252)
+            pdf.set_draw_color(203, 213, 225)
+            pdf.rect(x_c, y_card, w_card, 22, style="FD")
 
-    st.markdown(
-        f"""
-        <div style="background:#131221; color:#f8fafc; border-radius:10px; padding:10px; border:1px solid #2e2c48; margin-bottom:6px; font-size:11px; line-height:1.4;">
-            <div style="font-weight:800; font-size:12.5px; color:#38bdf8; margin-bottom:5px;">📋 Diagnóstico Técnico · {lote_act}</div>
-            <p style="margin:3px 0; color:#e2e8f0;"><b>🌿 Dosel (NDVI {rep['indices']['NDVI']}):</b> {rep['diag_vigor']}</p>
-            <p style="margin:3px 0; color:#e2e8f0;"><b>🧪 Clorofila (NDRE {rep['indices']['NDRE']} / Clre {rep['indices']['Clre']}):</b> {rep['diag_clorofila']}</p>
-            <p style="margin:3px 0; color:#e2e8f0;"><b>💧 Hídrico ({rep['bal_30d']} mm / ETo {rep['eto_hoy']} mm/d):</b> {rep['diag_agua']}</p>
-            <p style="margin:3px 0; color:#e2e8f0;"><b>🧱 Suelo ({rep['suelo']['clase']} · pH {rep['suelo']['ph']}):</b> {rep['diag_suelo']}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            pdf.set_xy(x_c + 2, y_card + 1.5)
+            pdf.set_font("Helvetica", "B", 7.8)
+            pdf.set_text_color(71, 85, 105)
+            pdf.cell(w_card - 4, 4, _limpiar_pdf(titulo), ln=True)
 
-    st.markdown("**🌱 Ajuste Nutrición Edáfica (g/palma y kg/lote):**")
-    st.dataframe(pd.DataFrame(rep["plan_edafico"]), hide_index=True, use_container_width=True)
+            pdf.set_xy(x_c + 2, y_card + 6)
+            pdf.set_font("Helvetica", "B", 13)
+            pdf.set_text_color(*rgb_st)
+            pdf.cell(22, 5.5, f"{val}", ln=False)
 
-    st.markdown("**💦 Ajuste Nutrición Foliar (por tanque de 200 L):**")
-    st.dataframe(pd.DataFrame(rep["plan_foliar"]), hide_index=True, use_container_width=True)
+            pdf.set_font("Helvetica", "B", 7.0)
+            pdf.cell(w_card - 25, 5.5, est_txt, align="R", ln=True)
 
-    c_ex1, c_ex2, c_ex3 = st.columns(3)
-    with c_ex1:
-        if FPDF_DISPONIBLE:
-            st.download_button(
-                "📄 PDF",
-                data=exportar_informe_pdf(rep),
-                file_name=f"Informe_Tecnico_{lote_act}.pdf",
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True,
-            )
-    with c_ex2:
-        try:
-            excel_bytes = exportar_informe_excel(rep, palmas_lote)
-            st.download_button(
-                "📊 Excel",
-                data=excel_bytes,
-                file_name=f"Plan_Nutricional_{lote_act}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-            )
-        except Exception:
-            st.download_button(
-                "📊 CSV",
-                data=pd.DataFrame(rep["plan_edafico"]).to_csv(index=False).encode("utf-8"),
-                file_name=f"Plan_Nutricional_{lote_act}.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-    with c_ex3:
-        st.download_button(
-            "🌍 KML",
-            data=exportar_informe_kml(rep, info_l, palmas_lote),
-            file_name=f"Lote_{lote_act}_Informe.kml",
-            mime="application/vnd.google-earth.kml+xml",
-            use_container_width=True,
+            pdf.set_fill_color(226, 232, 240)
+            pdf.rect(x_c + 2, y_card + 15, w_card - 4, 3.5, style="F")
+            fill_w = min(w_card - 4, max(2.0, (val / max_v) * (w_card - 4)))
+            pdf.set_fill_color(*rgb_st)
+            pdf.rect(x_c + 2, y_card + 15, fill_w, 3.5, style="F")
+
+        ruta_info1 = _dibujar_infografia_palma_pdf(rep)
+        if ruta_info1 and os.path.exists(ruta_info1):
+            pdf.image(ruta_info1, x=10, y=58, w=195)
+
+        pdf.set_xy(10, 123)
+        pdf.set_font("Helvetica", "B", 10.0)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "1. DIAGNOSTICO INTEGRAL DE TELEDETECCION MUNDIAL (MPOB / GAPKI / CENIPALMA / RSPO)", ln=True)
+
+        bloques_diag = [
+            ("VIGOR Y DOSEL (ESTANDAR MPOB MALASIA / PTPN - RSPO P7):", rep["diag_vigor"], (22, 163, 74) if idx["NDVI"] >= 0.72 else (217, 119, 6)),
+            ("BORDE ROJO - RED EDGE (N, K, Mg EN HOJA 17):", rep["diag_clorofila"], (22, 163, 74) if idx["NDRE"] >= 0.55 else (217, 119, 6)),
+            ("ESTRES HIDRICO TEMPRANO - BANDA SWIR (RSPO 7.7):", rep["diag_agua"], (220, 38, 38) if rep["bal_30d"] < -30 else (14, 165, 233)),
+            ("FERTILIDAD Y CONSERVACION DE SUELO (0-30 CM - RSPO 7.4):", rep["diag_suelo"], (124, 58, 237)),
+        ]
+
+        y_d = 131
+        for tit_d, desc_d, col_borde in bloques_diag:
+            pdf.set_fill_color(248, 250, 252)
+            pdf.set_draw_color(226, 232, 240)
+            pdf.rect(10, y_d, 195, 22, style="FD")
+            pdf.set_fill_color(*col_borde)
+            pdf.rect(10, y_d, 3.0, 22, style="F")
+
+            pdf.set_xy(15, y_d + 2.0)
+            pdf.set_font("Helvetica", "B", 8.3)
+            pdf.set_text_color(*col_borde)
+            pdf.cell(188, 4.5, _limpiar_pdf(tit_d), ln=True)
+
+            pdf.set_x(15)
+            pdf.set_font("Helvetica", "", 8.0)
+            pdf.set_text_color(30, 41, 59)
+            pdf.multi_cell(188, 4.2, _limpiar_pdf(desc_d))
+            y_d += 24.5
+
+        pdf.set_xy(10, 231)
+        pdf.set_fill_color(239, 246, 255)
+        pdf.set_draw_color(147, 197, 253)
+        pdf.rect(10, 231, 195, 24, style="FD")
+        pdf.set_xy(14, 233.5)
+        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(187, 4.5, "INVENTARIO POBLACIONAL Y RADIACION SOLAR DEL LOTE:", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8.0)
+        pdf.set_text_color(30, 41, 59)
+        res_censo = (
+            f"Palmas Activas: {rep['activas']:,} ({rep['densidad']} p/ha) | Fallas: {rep['fallas']:,} ({rep['pct_falla']}%) | "
+            f"Resiembras: {rep['resiembras']:,} | Base Calculo Nutricional: {palmas_base:,} palmas.\n"
+            f"Radiacion NASA POWER: {rep['nasa']['rad']} MJ/m2 | Humedad Relativa: {rep['nasa']['rh']}% | "
+            f"ETo Diaria: {rep['eto_hoy']} mm/dia | Balance Hidrico 30d: {rep['bal_30d']} mm."
         )
+        pdf.multi_cell(187, 4.3, _limpiar_pdf(res_censo))
+        dibujar_pie_pagina(1)
+
+        # =====================================================================
+        # PAGINA 2: FERTILIZACION EDAFICA, ZONIFICACION & HUMEDAD
+        # =====================================================================
+        pdf.add_page()
+        dibujar_encabezado_pagina(
+            "AGROPALMA PRO 4.0 - PLAN DE FERTILIZACION EDAFICA",
+            "Zonificacion Radial (Plato / Palera), Humedad (% CC) y Prescripcion por Palma y Lote",
+        )
+
+        ruta_info2 = _dibujar_guia_edafica_humedad_pdf(rep)
+        if ruta_info2 and os.path.exists(ruta_info2):
+            pdf.image(ruta_info2, x=10, y=34, w=195)
+
+        pdf.set_xy(10, 105)
+        pdf.set_font("Helvetica", "B", 10.0)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, f"2. PRESCRIPCION DE FERTILIZACION EDAFICA ({palmas_base:,} PALMAS BASE)", ln=True)
+
+        pdf.set_x(10)
+        pdf.set_fill_color(219, 234, 254)
+        pdf.set_draw_color(148, 163, 184)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(56, 7.5, "Fuente / Nutriente", border=1, fill=True)
+        pdf.cell(24, 7.5, "Dosis/Palma", border=1, align="C", fill=True)
+        pdf.cell(28, 7.5, "Total Lote (kg)", border=1, align="C", fill=True)
+        pdf.cell(87, 7.5, "Zona de Aplicacion & Justificacion Agronomica", border=1, fill=True, ln=True)
+
+        pdf.set_font("Helvetica", "", 7.9)
+        total_kg_lote = 0.0
+        for idx_r, row in enumerate(rep["plan_edafico"]):
+            pdf.set_x(10)
+            pdf.set_fill_color(248, 250, 252) if idx_r % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            f_txt = _limpiar_pdf(row["Fuente / Nutriente"])[:33]
+            j_txt = _limpiar_pdf(row["Justificacion"])[:54]
+            kg_val = float(row["Total_Lote_kg"])
+            total_kg_lote += kg_val
+            pdf.cell(56, 7.2, f_txt, border=1, fill=True)
+            pdf.cell(24, 7.2, f"{row['Dosis_g_palma']} g", border=1, align="C", fill=True)
+            pdf.cell(28, 7.2, f"{kg_val:,.1f} kg", border=1, align="C", fill=True)
+            pdf.cell(87, 7.2, j_txt, border=1, fill=True, ln=True)
+
+        pdf.set_x(10)
+        pdf.set_fill_color(226, 232, 240)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.cell(80, 7.2, "REQUERIMIENTO TOTAL DE FERTILIZANTES EN EL LOTE:", border=1, fill=True)
+        pdf.cell(28, 7.2, f"{total_kg_lote:,.1f} kg", border=1, align="C", fill=True)
+        pdf.cell(87, 7.2, f"Equivalente a {total_kg_lote / 50.0:,.1f} sacos de 50 kg", border=1, fill=True, ln=True)
+
+        pdf.set_xy(10, 165)
+        pdf.set_fill_color(254, 252, 232)
+        pdf.set_draw_color(202, 138, 4)
+        pdf.rect(10, 165, 195, 42, style="FD")
+        pdf.set_xy(14, 168)
+        pdf.set_font("Helvetica", "B", 9.0)
+        pdf.set_text_color(161, 98, 7)
+        pdf.cell(187, 5, "PROTOCOLO RSPO CRITERIOS 7.4 Y 7.7 (PROTECCION HIDRICA Y EFICIENCIA EDAFICA):", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8.1)
+        pdf.set_text_color(30, 41, 59)
+        pdf.multi_cell(
+            187,
+            4.5,
+            "1. Fraccionamiento: Dividir la dosis anual de N y K en 3 a 4 aplicaciones coincidiendo con suelo humedo (70%-90% CC).\n"
+            "2. Zona de Exclusion Hidrica: Mantener franja riberena sin fertilizacion quimica a menos de 5-10 m de canales y drenajes.\n"
+            "3. Incompatibilidad Quimica: Separar minimo 30 dias la aplicacion de Cal Dolomita / Roca Fosforica respecto a la Urea.\n"
+            "4. Cobertura y Palera: Depositar los fertilizantes solubles sobre la palera (2.5-4.5 m) para reducir escorrentia superficial.",
+        )
+
+        hum_pct = rep.get("humedad_cc_pct", 80)
+        est_hum = _limpiar_pdf(rep.get("estado_hum_suelo", "OPTIMO (70% - 90% CC) - MOMENTO IDEAL DE APLICACION"))
+        col_h_box = (22, 163, 74) if hum_pct == 80 else (220, 38, 38)
+        pdf.set_xy(10, 214)
+        pdf.set_fill_color(248, 250, 252)
+        pdf.set_draw_color(*col_h_box)
+        pdf.rect(10, 214, 195, 22, style="FD")
+        pdf.set_xy(14, 217)
+        pdf.set_font("Helvetica", "B", 8.6)
+        pdf.set_text_color(*col_h_box)
+        pdf.cell(187, 5, f"CONDICION ACTUAL DE HUMEDAD EN EL LOTE ({hum_pct}% CAPACIDAD DE CAMPO):", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(187, 5, est_hum, ln=True)
+
+        dibujar_pie_pagina(2)
+
+        # =====================================================================
+        # PAGINA 3: PROGRAMA FOLIAR CLIMATICO & AUDITORIA RSPO
+        # =====================================================================
+        pdf.add_page()
+        dibujar_encabezado_pagina(
+            "AGROPALMA PRO 4.0 - PROGRAMA FOLIAR CLIMATICO & AUDITORIA RSPO",
+            "Formulacion Foliar Adaptada al Clima Local (Agrotin SL) y Matriz de Cumplimiento P&C",
+        )
+
+        pdf.set_xy(10, 35)
+        pdf.set_font("Helvetica", "B", 10.0)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "3. PROGRAMA DE NUTRICION FOLIAR Y COADYUVANCIA (TANQUE DE 200 LITROS)", ln=True)
+
+        pdf.set_x(10)
+        pdf.set_fill_color(220, 252, 231)
+        pdf.set_draw_color(148, 163, 184)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(56, 7.5, "Producto / Mezcla Foliar", border=1, fill=True)
+        pdf.cell(30, 7.5, "Dosis / 200 L", border=1, align="C", fill=True)
+        pdf.cell(42, 7.5, "Horario / Frecuencia", border=1, fill=True)
+        pdf.cell(67, 7.5, "Accion Fisiologica y Climatica", border=1, fill=True, ln=True)
+
+        pdf.set_font("Helvetica", "", 7.9)
+        for idx_r, row in enumerate(rep["plan_foliar"]):
+            pdf.set_x(10)
+            pdf.set_fill_color(248, 250, 252) if idx_r % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            p_txt = _limpiar_pdf(row["Producto Foliar"])[:34]
+            d_txt = _limpiar_pdf(row["Dosis_por_200L"])[:18]
+            fr_txt = _limpiar_pdf(row["Frecuencia"])[:25]
+            ob_txt = _limpiar_pdf(row["Objetivo"])[:44]
+            pdf.cell(56, 7.5, p_txt, border=1, fill=True)
+            pdf.cell(30, 7.5, d_txt, border=1, align="C", fill=True)
+            pdf.cell(42, 7.5, fr_txt, border=1, fill=True)
+            pdf.cell(67, 7.5, ob_txt, border=1, fill=True, ln=True)
+
+        pdf.set_xy(10, 78)
+        pdf.set_fill_color(240, 249, 255)
+        pdf.set_draw_color(14, 165, 233)
+        pdf.rect(10, 78, 195, 34, style="FD")
+        pdf.set_xy(14, 80.5)
+        pdf.set_font("Helvetica", "B", 8.8)
+        pdf.set_text_color(3, 105, 161)
+        pdf.cell(187, 5, "PREPARACION DE TANQUE DE 200 L (PROTOCOLO AGROTIN SL):", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8.0)
+        pdf.set_text_color(30, 41, 59)
+        pdf.multi_cell(
+            187,
+            4.3,
+            "1. Llenar el tanque hasta la mitad con agua limpia y agregar Agrotin SL para regular el pH de mezcla a 6.5 - 7.0.\n"
+            "2. Incorporar los micronutrientes quelatados (Boro + Zinc) y sales (Sulfato de Magnesio + Urea Baja Biuret) agitando.\n"
+            "3. Completar volumen a 200 L y aplicar dirigiendo la boquilla al
 
 # ==============================================================================
 # 5. INTERFAZ PRINCIPAL QGIS (ENCABEZADO LIMPIO + PANEL LATERAL + VISOR)
