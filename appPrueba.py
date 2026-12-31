@@ -2242,7 +2242,152 @@ def exportar_informe_excel(rep, palmas_lote):
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df_resumen.to_excel(writer, sheet_name="Diagnostico_Lote", index=False)
         df_edafico.to_excel(writer, sheet_name="Nutricion_Edafica", index=False)
-        df_foliar.to_excel(writer, sheet_name="Nutricion_
+               df_foliar.to_excel(writer, sheet_name="Nutricion_Foliar", index=False)
+        if palmas_lote:
+            pd.DataFrame(palmas_lote).to_excel(writer, sheet_name="Conteo_Palmas_2202", index=False)
+
+    return buf.getvalue()
+
+def exportar_informe_kml(rep, info_l, palmas_lote):
+    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
+    finca_txt = rep.get("finca", "Finca Principal")
+    desc_html = (
+        f"<![CDATA["
+        f"<h3>Finca: {finca_txt} | Lote: {rep['lote']} ({rep['ha']} ha) | Fecha: {rep['fecha']}</h3>"
+        f"<p><b>Indices:</b> NDVI={idx['NDVI']} | NDRE={idx['NDRE']} | NDWI={idx['NDWI']} | Clre={idx['Clre']} | MCARI={idx['MCARI']}</p>"
+        f"<p><b>Suelo ISRIC:</b> {s['clase']} (pH {s['ph']}, Arcilla {s['arcilla']}%)</p>"
+        f"<p><b>Clima:</b> Rad {n['rad']} MJ/m2 | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm</p>"
+        f"<p><b>Diagnostico:</b> {rep['diag_vigor']} {rep['diag_clorofila']} {rep['diag_agua']}</p>"
+        f"]]>"
+    )
+
+    kml_parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<kml xmlns="http://opengis.net">',
+        "<Document>",
+        f"<name>AgroPalma_{finca_txt}_{rep['lote']}</name>",
+        '<Style id="sana"><IconStyle><color>ff76e600</color><scale>0.6</scale></IconStyle></Style>',
+        '<Style id="falla"><IconStyle><color>ff4417ff</color><scale>0.7</scale></IconStyle></Style>',
+        '<Style id="resiembra"><IconStyle><color>ff15ccfa</color><scale>0.6</scale></IconStyle></Style>',
+        '<Style id="polyLote"><LineStyle><color>ff1e1eff</color><width>3</width></LineStyle><PolyStyle><color>3322c55e</color></PolyStyle></Style>',
+    ]
+
+    if info_l.get("geojson"):
+        try:
+            geom = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
+            poly = geom if geom.geom_type == "Polygon" else list(geom.geoms)[0]
+            coords_str = " ".join([f"{x},{y},0" for x, y in poly.exterior.coords])
+            kml_parts.append(
+                f"<Placemark><name>{finca_txt} - Lote {rep['lote']} (NDVI {idx['NDVI']})</name>"
+                f"<description>{desc_html}</description><styleUrl>#polyLote</styleUrl>"
+                f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
+                f"</Placemark>"
+            )
+        except Exception:
+            pass
+
+    for p in palmas_lote:
+        st_id = "sana" if p["estado"] == "Sana" else ("falla" if p["estado"] == "Falla" else "resiembra")
+        kml_parts.append(
+            f"<Placemark><name>{p['id']} ({p['estado']})</name>"
+            f"<description>Finca: {finca_txt} | Lote: {p['lote']} | Este: {p.get('este_x','')} | Norte: {p.get('norte_y','')}</description>"
+            f"<styleUrl>#{st_id}</styleUrl>"
+            f"<Point><coordinates>{p['lon']},{p['lat']},0</coordinates></Point></Placemark>"
+        )
+
+    kml_parts.append("</Document></kml>")
+    return "\n".join(kml_parts).encode("utf-8")
+
+def renderizar_dock_informe_nutricion(lote_act, info_l, palmas_lote):
+    st.text_input(
+        "Finca / Unidad de Producción:",
+        value=st.session_state.get("nombre_finca_activa", "Hacienda El Palmar"),
+        key="in_nombre_finca",
+    )
+
+    cp1, cp2 = st.columns([1.4, 1.0])
+    with cp1:
+        st.selectbox(
+            "Cultivar:",
+            ["Elaeis guineensis", "Híbrido OxG"],
+            key="sel_cultivar_palma",
+        )
+    with cp2:
+        st.number_input(
+            "Meta RFF (t/ha):",
+            min_value=12.0,
+            max_value=42.0,
+            value=24.0,
+            step=1.0,
+            key="in_meta_rff",
+        )
+
+    rep = generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote)
+
+    st.markdown(
+        f"""
+        <div style="background:#131221; color:#f8fafc; border-radius:10px; padding:10px; border:1px solid #2e2c48; margin-bottom:6px; font-size:11px; line-height:1.4;">
+            <div style="font-weight:800; font-size:12.5px; color:#38bdf8; margin-bottom:3px;">📋 Diagnóstico Técnico RSPO · {rep['finca']}</div>
+            <div style="font-size:10.5px; color:#94a3b8; margin-bottom:5px;">📍 <b>Lote:</b> {lote_act} ({rep['ha']} ha) &nbsp;|&nbsp; 📅 <b>Fecha:</b> {rep['fecha']}</div>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>🌿 Dosel (NDVI {rep['indices']['NDVI']}):</b> {rep['diag_vigor']}</p>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>🧪 Clorofila (NDRE {rep['indices']['NDRE']} / CIre {rep['indices']['Clre']}):</b> {rep['diag_clorofila']}</p>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>💧 Hídrico ({rep['bal_30d']} mm / ETo {rep['eto_hoy']} mm/d):</b> {rep['diag_agua']}</p>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>🧱 Suelo ({rep['suelo']['clase']} · pH {rep['suelo']['ph']}):</b> {rep['diag_suelo']}</p>
+            <div style="background:#1e293b; border-left:3px solid #38bdf8; padding:4px 7px; margin-top:5px; font-size:10.5px; color:#bae6fd;">
+                <b>Humedad Suelo ({rep['humedad_cc_pct']}% CC):</b> {rep['estado_hum_suelo']}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("**🌱 Ajuste Nutrición Edáfica (g/palma y kg/lote):**")
+    st.dataframe(pd.DataFrame(rep["plan_edafico"]), hide_index=True, use_container_width=True)
+
+    st.markdown("**💦 Ajuste Nutrición Foliar (por tanque de 200 L):**")
+    st.dataframe(pd.DataFrame(rep["plan_foliar"]), hide_index=True, use_container_width=True)
+
+    finca_slug = _limpiar_pdf(rep["finca"]).replace(" ", "_")
+    fecha_slug = rep["fecha"].replace("/", "-")
+    pdf_bytes = exportar_informe_pdf(rep)
+
+    c_ex1, c_ex2, c_ex3 = st.columns(3)
+    with c_ex1:
+        if FPDF_DISPONIBLE and pdf_bytes:
+            st.download_button(
+                "📄 PDF 3 Pág.",
+                data=pdf_bytes,
+                file_name=f"Informe_{finca_slug}_Lote_{lote_act}_{fecha_slug}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+            )
+    with c_ex2:
+        try:
+            excel_bytes = exportar_informe_excel(rep, palmas_lote)
+            st.download_button(
+                "📊 Excel",
+                data=excel_bytes,
+                file_name=f"Plan_{finca_slug}_Lote_{lote_act}_{fecha_slug}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        except Exception:
+            st.download_button(
+                "📊 CSV",
+                data=pd.DataFrame(rep["plan_edafico"]).to_csv(index=False).encode("utf-8"),
+                file_name=f"Plan_{finca_slug}_Lote_{lote_act}_{fecha_slug}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+    with c_ex3:
+        st.download_button(
+            "🌍 KML",
+            data=exportar_informe_kml(rep, info_l, palmas_lote),
+            file_name=f"{finca_slug}_Lote_{lote_act}_{fecha_slug}.kml",
+            mime="application/vnd.google-earth.kml+xml",
+            use_container_width=True,
+        )
 
 # ==============================================================================
 # 5. INTERFAZ PRINCIPAL QGIS (ENCABEZADO LIMPIO + PANEL LATERAL + VISOR)
