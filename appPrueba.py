@@ -18,6 +18,11 @@ from scipy.spatial import Delaunay
 from shapely.geometry import Point, Polygon
 from skimage.filters import gaussian
 import streamlit as st
+try:
+    st.set_option("runner.magicEnabled", False)
+except Exception:
+    pass
+
 from streamlit_folium import st_folium
 
 try:
@@ -2370,6 +2375,7 @@ def renderizar_dock_informe_nutricion(lote_act, info_l, palmas_lote):
                 data=excel_bytes,
                 file_name=f"Plan_{finca_slug}_Lote_{lote_act}_{fecha_slug}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
                 use_container_width=True,
             )
         except Exception:
@@ -2378,6 +2384,7 @@ def renderizar_dock_informe_nutricion(lote_act, info_l, palmas_lote):
                 data=pd.DataFrame(rep["plan_edafico"]).to_csv(index=False).encode("utf-8"),
                 file_name=f"Plan_{finca_slug}_Lote_{lote_act}_{fecha_slug}.csv",
                 mime="text/csv",
+                type="primary",
                 use_container_width=True,
             )
     with c_ex3:
@@ -2386,6 +2393,7 @@ def renderizar_dock_informe_nutricion(lote_act, info_l, palmas_lote):
             data=exportar_informe_kml(rep, info_l, palmas_lote),
             file_name=f"{finca_slug}_Lote_{lote_act}_{fecha_slug}.kml",
             mime="application/vnd.google-earth.kml+xml",
+            type="primary",
             use_container_width=True,
         )
 
