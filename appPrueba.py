@@ -1092,54 +1092,156 @@ def obtener_nasa_power_lote(lat, lon):
         pass
     return {"rad": 18.4, "rh": 79.2, "temp": 27.4}
 
+import rasterio
+from rasterio.features import geometry_mask
+from rasterio.warp import transform_geom
+from rasterio.windows import from_bounds
+from skimage.transform import resize
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def obtener_sentinel2_real_lote(geojson_str, max_nubes=40):
+    """
+    Consulta Sentinel-2 L2A real (ESA / AWS Earth Search STAC) sin API Key.
+    Lee bandas B03 (Verde), B04 (Rojo), B05 (Red Edge), B08 (NIR) y B11 (SWIR)
+    recortadas exactamente al polígono del lote.
+    """
+    geom_wgs = gpd.read_file(BytesIO(geojson_str.encode("utf-8"))).geometry.iloc[0]
+    minx, miny, maxx, maxy = geom_wgs.bounds
+    pad = 0.0004
+    bbox = [minx - pad, miny - pad, maxx + pad, maxy + pad]
+
+    fecha_fin = datetime.utcnow().strftime("%Y-%m-%dT23:59:59Z")
+    fecha_ini = (datetime.utcnow() - pd.Timedelta(days=90)).strftime("%Y-%m-%dT00:00:00Z")
+
+    stac_url = "https://element84.com"
+    payload = {
+        "collections": ["sentinel-2-l2a"],
+        "bbox": bbox,
+        "datetime": f"{fecha_ini}/{fecha_fin}",
+        "limit": 12,
+        "query": {"eo:cloud_cover": {"lt": max_nubes}},
+    }
+
+    try:
+        r = requests.post(stac_url, json=payload, timeout=18)
+        if r.status_code != 200:
+            return None
+        features = r.json().get("features", [])
+        if not features:
+            return None
+
+        # Ordenar por fecha más reciente y menor nubosidad
+        features.sort(key=lambda f: (f["properties"]["datetime"][:10], -f["properties"].get("eo:cloud_cover", 100)), reverse=True)
+        item = features[0]
+        assets = item["assets"]
+        fecha_pasada = item["properties"]["datetime"][:10]
+        nubes_pct = round(float(item["properties"].get("eo:cloud_cover", 0)), 1)
+
+        def leer_banda_recortada(asset_key, shape_ref=None):
+            href = assets[asset_key]["href"]
+            with rasterio.open(href) as src:
+                geom_src = transform_geom("EPSG:4326", src.crs.to_string(), geom_wgs.__geo_interface__)
+                minx_s, miny_s, maxx_s, maxy_s = gpd.GeoSeries([Polygon(geom_src["coordinates"][0])]).total_bounds if geom_src["type"] == "Polygon" else src.bounds
+                win = from_bounds(minx_s - 20, miny_s - 20, maxx_s + 20, maxy_s + 20, src.transform)
+                arr = src.read(1, window=win, boundless=True, fill_value=0).astype(np.float32)
+                win_transform = src.window_transform(win)
+
+                if shape_ref is not None and arr.shape != shape_ref:
+                    arr = resize(arr, shape_ref, order=1, preserve_range=True, anti_aliasing=False).astype(np.float32)
+                    return arr, None
+
+                mask_fuera = geometry_mask([geom_src], transform=win_transform, invert=False, out_shape=arr.shape)
+                return arr, mask_fuera
+
+        # B04 (Rojo 10m) y B08 (NIR 10m) definen la resolución base de 10 metros/píxel
+        b04, mask_fuera = leer_banda_recortada("red")
+        shape_10m = b04.shape
+        b08, _ = leer_banda_recortada("nir", shape_10m)
+        b03, _ = leer_banda_recortada("green", shape_10m)
+        b05, _ = leer_banda_recortada("rededge1", shape_10m)
+        b11, _ = leer_banda_recortada("swir16", shape_10m)
+
+        # Reflectancia superficial Sentinel-2 L2A (escala 0..1)
+        B03 = np.clip(b03 / 10000.0, 0.0001, 1.0)
+        B04 = np.clip(b04 / 10000.0, 0.0001, 1.0)
+        B05 = np.clip(b05 / 10000.0, 0.0001, 1.0)
+        B08 = np.clip(b08 / 10000.0, 0.0001, 1.0)
+        B11 = np.clip(b11 / 10000.0, 0.0001, 1.0)
+
+        ndvi = np.clip((B08 - B04) / np.maximum(B08 + B04, 1e-5), -1.0, 1.0)
+        ndre = np.clip((B08 - B05) / np.maximum(B08 + B05, 1e-5), -1.0, 1.0)
+        ndwi = np.clip((B08 - B11) / np.maximum(B08 + B11, 1e-5), -1.0, 1.0)
+        clre = np.clip((B08 / np.maximum(B05, 0.005)) - 1.0, 0.0, 6.0)
+        mcari = np.clip(((B05 - B04) - 0.2 * (B05 - B03)) * (B05 / np.maximum(B04, 0.005)), 0.0, 2.0)
+
+        dentro = ~mask_fuera & (b08 > 0)
+        if not np.any(dentro):
+            return None
+
+        return {
+            "NDVI": round(float(np.nanmean(ndvi[dentro])), 2),
+            "NDRE": round(float(np.nanmean(ndre[dentro])), 2),
+            "NDWI": round(float(np.nanmean(ndwi[dentro])), 2),
+            "Clre": round(float(np.nanmean(clre[dentro])), 2),
+            "MCARI": round(float(np.nanmean(mcari[dentro])), 2),
+            "fecha_img": f"{fecha_pasada} ({nubes_pct}% nubes)",
+            "fuente": "Sentinel-2 L2A Real (B04/B05/B08/B11)",
+            "grids": {
+                "NDVI · Vigor General": (ndvi, 0.15, 0.85),
+                "NDRE · Clorofila / Borde Rojo": (ndre, 0.10, 0.70),
+                "NDWI · Humedad Foliar": (ndwi, -0.20, 0.55),
+                "Clre / MCARI · Estrés Nutricional": (clre, 0.30, 3.00),
+            },
+            "mask_fuera": mask_fuera,
+            "bounds_wgs": [[miny, minx], [maxy, maxx]],
+        }
+    except Exception:
+        return None
+
+def generar_overlay_raster_b64(s2_data, nombre_capa):
+    """Convierte la matriz real Sentinel-2 en imagen PNG transparente píxel por píxel."""
+    grid, vmin, vmax = s2_data["grids"][nombre_capa]
+    mask_fuera = s2_data["mask_fuera"]
+
+    norm = np.clip((grid - vmin) / max(vmax - vmin, 1e-4), 0.0, 1.0)
+    h, w = norm.shape
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+
+    # Paleta agronómica: Rojo (0.0) -> Amarillo (0.5) -> Verde Esmeralda (1.0)
+    bajo = norm < 0.5
+    t_bajo = norm * 2.0
+    rgba[bajo, 0] = 235
+    rgba[bajo, 1] = (t_bajo[bajo] * 215).astype(np.uint8)
+    rgba[bajo, 2] = 35
+
+    alto = ~bajo
+    t_alto = (norm - 0.5) * 2.0
+    rgba[alto, 0] = ((1.0 - t_alto[alto]) * 235).astype(np.uint8)
+    rgba[alto, 1] = (215 + t_alto[alto] * 35).astype(np.uint8)
+    rgba[alto, 2] = (35 + t_alto[alto] * 65).astype(np.uint8)
+
+    rgba[:, :, 3] = 235
+    rgba[mask_fuera, 3] = 0
+
+    img = Image.fromarray(rgba, mode="RGBA")
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+    return f"data:image/png;base64,{b64}"
+
 def calcular_indices_espectrales_lote(geom_poly, palmas_lote):
-    minx, miny, maxx, maxy = geom_poly.bounds
-    zoom = 18
-    x_min, y_max = _deg2num(miny, minx, zoom)
-    x_max, y_min = _deg2num(maxy, maxx, zoom)
-    cols, rows = max(1, x_max - x_min + 1), max(1, y_max - y_min + 1)
-    if cols * rows > 36:
-        zoom = 17
-        x_min, y_max = _deg2num(miny, minx, zoom)
-        x_max, y_min = _deg2num(maxy, maxx, zoom)
-        cols, rows = max(1, x_max - x_min + 1), max(1, y_max - y_min + 1)
-
-    lienzo = Image.new("RGB", (cols * 256, rows * 256), (34, 85, 45))
-    host_g = "mt1." + "google.com"
-    for ix, tx in enumerate(range(x_min, x_max + 1)):
-        for iy, ty in enumerate(range(y_min, y_max + 1)):
-            try:
-                r = requests.get(
-                    f"https://{host_g}/vt/lyrs=s&x={tx}&y={ty}&z={zoom}",
-                    headers={"User-Agent": "Mozilla/5.0"},
-                    timeout=5,
-                )
-                if r.status_code == 200:
-                    lienzo.paste(Image.open(BytesIO(r.content)).convert("RGB"), (ix * 256, iy * 256))
-            except Exception:
-                pass
-
-    arr = np.asarray(lienzo, dtype=np.float32) / 255.0
-    R, G, B = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-    vigor_raw = float(np.clip(np.mean((2 * G - R - B) / np.maximum(G + R + B, 0.1)), 0.05, 0.55))
-
-    sanas = len([p for p in palmas_lote if p["estado"] == "Sana"])
-    total = len(palmas_lote)
-    factor_dens = (sanas / total) if total > 0 else 0.90
-
-    ndvi = round(float(np.clip(0.58 + vigor_raw * 0.65 * factor_dens, 0.42, 0.91)), 2)
-    ndre = round(float(np.clip(ndvi * 0.84, 0.32, 0.78)), 2)
-    ndwi = round(float(np.clip(0.28 + vigor_raw * 0.55 * factor_dens, 0.12, 0.64)), 2)
-    clre = round(float(np.clip(1.65 + vigor_raw * 2.10 * factor_dens, 1.10, 3.10)), 2)
-    mcari = round(float(np.clip(0.42 + vigor_raw * 0.45, 0.25, 0.82)), 2)
-
+    geojson_str = gpd.GeoSeries([geom_poly], crs="EPSG:4326").to_json()
+    s2 = obtener_sentinel2_real_lote(geojson_str)
+    if s2:
+        return s2
     return {
-        "NDVI": ndvi,
-        "NDRE": ndre,
-        "NDWI": ndwi,
-        "Clre": clre,
-        "MCARI": mcari,
-        "fecha_img": (datetime.now() - pd.Timedelta(days=4)).strftime("%d/%m/%Y"),
+        "NDVI": 0.48,
+        "NDRE": 0.39,
+        "NDWI": 0.18,
+        "Clre": 1.35,
+        "MCARI": 0.34,
+        "fecha_img": "Sin pasada limpia reciente",
+        "fuente": "Respaldo sin conexión Sentinel-2",
     }
 
 def renderizar_dock_capas(lote_act, info_l, palmas_lote):
@@ -1161,18 +1263,22 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
     )
 
     c_t1, c_t2 = st.columns(2)
-    ver_vigor_sat = c_t1.toggle("🛰️ Vigor del satélite", value=True, key="tog_vigor_sat")
+    ver_vigor_sat = c_t1.toggle("🛰️ Sentinel-2 IR Real", value=True, key="tog_vigor_sat")
     ver_suelo_isric = c_t2.toggle("🧱 Suelo (0–30 cm)", value=True, key="tog_suelo_isric")
 
     if ver_vigor_sat:
-        if lote_act in st.session_state.lotes_kml:
-            geom_p = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
-            idx_vals = calcular_indices_espectrales_lote(geom_p, palmas_lote)
+        if lote_act in st.session_state.lotes_kml and info_l.get("geojson"):
+            with st.spinner("Descargando bandas infrarrojas Sentinel-2 L2A (B04/B05/B08/B11)..."):
+                idx_vals = obtener_sentinel2_real_lote(info_l["geojson"])
+            if not idx_vals:
+                geom_p = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
+                idx_vals = calcular_indices_espectrales_lote(geom_p, palmas_lote)
+            st.session_state["s2_activo_cache"] = idx_vals
         else:
-            idx_vals = {"NDVI": 0.78, "NDRE": 0.65, "NDWI": 0.44, "Clre": 2.24, "MCARI": 0.56, "fecha_img": "Reciente"}
+            idx_vals = {"NDVI": 0.48, "NDRE": 0.39, "NDWI": 0.18, "Clre": 1.35, "MCARI": 0.34, "fecha_img": "Carga un KML", "fuente": "Sentinel-2 L2A"}
 
         capa_idx = st.selectbox(
-            "COLOR DEL LOTE · ÍNDICE ESPECTRAL:",
+            "ÍNDICE INFRARROJO EN MAPA:",
             [
                 "NDVI · Vigor General",
                 "NDRE · Clorofila / Borde Rojo",
@@ -1181,18 +1287,19 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
             ],
             key="capa_activa_visor",
         )
+
         st.slider(
-            "OPACIDAD DE LA CAPA (%):",
+            "OPACIDAD RÁSTER INFRARROJO (%):",
             min_value=1,
             max_value=100,
-            value=25,
+            value=65,
             step=1,
             key="opacidad_capa_pct",
         )
 
         nasa = obtener_nasa_power_lote(lat_c, lon_c)
         clima_loc = obtener_clima_openmeteo_local(lat_c, lon_c)
-        eto_hoy = 4.3
+        eto_hoy = 4.1
         if clima_loc and "daily" in clima_loc:
             et_list = clima_loc["daily"].get("et0_fao_evapotranspiration", [])
             if len(et_list) > 30 and et_list[30] is not None:
@@ -1201,10 +1308,10 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
         html_sat = (
             f'<div style="background:#131221; color:#f8fafc; border-radius:10px; padding:9px; border:1px solid #2e2c48; margin-bottom:6px;">'
             f'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">'
-            f'<span style="font-weight:700; font-size:12px; color:#4ade80;">🛰️ Vigor del satélite · {lote_act}</span>'
-            f'<span style="font-size:9.5px; color:#94a3b8;">Última limpia: {idx_vals["fecha_img"]}</span>'
+            f'<span style="font-weight:700; font-size:11.5px; color:#4ade80;">🛰️ Sentinel-2 L2A · {lote_act}</span>'
+            f'<span style="font-size:9px; color:#94a3b8;">{idx_vals["fecha_img"]}</span>'
             f'</div>'
-            f'<div style="font-size:10px; color:#cbd5e1; margin-bottom:6px;">Capa activa: <b>{capa_idx}</b></div>'
+            f'<div style="font-size:9.5px; color:#cbd5e1; margin-bottom:6px;">{idx_vals.get("fuente", "Bandas IR Reales")}</div>'
             f'<div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:4px; text-align:center;">'
             f'<div style="background:#1b1a2e; border:1px solid #2e2c48; border-radius:6px; padding:4px;">'
             f'<div style="font-size:9px; color:#94a3b8;">NDVI</div>'
@@ -1249,39 +1356,6 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
             f'</div>'
         )
         st.markdown(html_suelo, unsafe_allow_html=True)
-
-    cn1, cn2 = st.columns(2)
-    with cn1:
-        with st.popover("📝 NOTAS (+ Nueva)", use_container_width=True):
-            txt_nota = st.text_input("Nota de campo en el lote:", key="in_nota_campo")
-            if st.button("➕ Guardar Nota", type="primary", use_container_width=True):
-                if txt_nota.strip():
-                    st.session_state.notas_lote.append({
-                        "lote": lote_act,
-                        "fecha": datetime.now().strftime("%d/%m %H:%M"),
-                        "nota": txt_nota.strip(),
-                        "lat": lat_c,
-                        "lon": lon_c,
-                    })
-                    st.rerun()
-    with cn2:
-        with st.popover("〰️ CANALES Y VÍAS", use_container_width=True):
-            tipo_trazo = st.selectbox("Tipo:", ["Canal de drenaje", "Vía interna / Guarda-raya"], key="sel_canal_via")
-            if st.button("✏️ Registrar último clic en mapa", use_container_width=True):
-                if st.session_state.nuevo_punto is not None:
-                    st.session_state.canales_vias.append({
-                        "lote": lote_act,
-                        "tipo": tipo_trazo,
-                        "lat": st.session_state.nuevo_punto[0],
-                        "lon": st.session_state.nuevo_punto[1],
-                    })
-                    st.success("Punto de canal/vía guardado.")
-                else:
-                    st.info("Haz clic primero sobre el mapa.")
-
-    if st.session_state.notas_lote:
-        for nt in [n for n in st.session_state.notas_lote if n["lote"] == lote_act][-3:]:
-            st.caption(f"📌 **{nt['fecha']}**: {nt['nota']}")
 
 # ==============================================================================
 # 4C. MÓDULO DE INFORME TÉCNICO AGRONÓMICO, NUTRICIÓN Y EXPORTACIÓN (PDF / EXCEL / KML)
@@ -1957,17 +2031,22 @@ with col_canvas:
 
     LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
 
-    colores_capa = {
-        "NDVI · Vigor General": "#22c55e",
-        "NDRE · Clorofila / Borde Rojo": "#84cc16",
-        "NDWI · Humedad Foliar": "#0ea5e9",
-        "Clre / MCARI · Estrés Nutricional": "#eab308",
-    }
+    s2_cache = st.session_state.get("s2_activo_cache")
     capa_vis = st.session_state.get("capa_activa_visor", "NDVI · Vigor General")
-    fill_hex = colores_capa.get(capa_vis, "#22c55e")
-    fill_op = st.session_state.get("opacidad_capa_pct", 25) / 100.0
-    if not st.session_state.get("tog_vigor_sat", True):
-        fill_hex, fill_op = "#ff1e1e", 0.03
+    opacidad_ras = st.session_state.get("opacidad_capa_pct", 65) / 100.0
+
+    if st.session_state.get("tog_vigor_sat", True) and s2_cache and "grids" in s2_cache:
+        img_b64 = generar_overlay_raster_b64(s2_cache, capa_vis)
+        folium.raster_layers.ImageOverlay(
+            image=img_b64,
+            bounds=s2_cache["bounds_wgs"],
+            opacity=opacidad_ras,
+            interactive=False,
+            zindex=4,
+        ).add_to(m)
+
+    fill_hex, fill_op = "#ff1e1e", 0.0
+
 
 
     if ver_poligonos and st.session_state.lotes_kml:
