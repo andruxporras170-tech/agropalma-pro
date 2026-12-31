@@ -1117,7 +1117,8 @@ def obtener_sentinel2_real_lote(geojson_str, max_nubes=75):
 
     try:
         catalog = pystac_client.Client.open(
-            "https://microsoft.com",
+           "https://planetarycomputer." + "microsoft.com" + "/api/stac/v1",
+
             modifier=planetary_computer.sign_inplace,
         )
         search = catalog.search(
