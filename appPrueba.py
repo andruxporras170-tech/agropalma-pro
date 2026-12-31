@@ -2242,7 +2242,7 @@ def exportar_informe_excel(rep, palmas_lote):
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df_resumen.to_excel(writer, sheet_name="Diagnostico_Lote", index=False)
         df_edafico.to_excel(writer, sheet_name="Nutricion_Edafica", index=False)
-               df_foliar.to_excel(writer, sheet_name="Nutricion_Foliar", index=False)
+        df_foliar.to_excel(writer, sheet_name="Nutricion_Foliar", index=False)
         if palmas_lote:
             pd.DataFrame(palmas_lote).to_excel(writer, sheet_name="Conteo_Palmas_2202", index=False)
 
