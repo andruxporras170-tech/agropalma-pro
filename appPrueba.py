@@ -1568,104 +1568,362 @@ def exportar_informe_pdf(rep):
         pdf = FPDF(orientation="P", unit="mm", format="Letter")
         pdf.set_left_margin(10)
         pdf.set_right_margin(10)
-        pdf.set_auto_page_break(auto=True, margin=12)
-        pdf.add_page()
+        pdf.set_auto_page_break(auto=False)
 
-        ruta_logo = obtener_ruta_logo()
-        if ruta_logo:
-            pdf.image(ruta_logo, x=10, y=10, w=18)
-
-        pdf.set_xy(31, 11)
-        pdf.set_font("Helvetica", "B", 13)
-        pdf.set_text_color(11, 79, 138)
-        pdf.cell(170, 6, "INFORME TECNICO AGRONOMICO Y PLAN NUTRICIONAL", ln=True)
-
-        pdf.set_x(31)
-        pdf.set_font("Helvetica", "", 9)
-        pdf.set_text_color(60, 60, 60)
         lote_limpio = str(rep["lote"]).encode("latin-1", "replace").decode("latin-1")
-        pdf.cell(170, 5, f"Ing. Andrux Porras | Lote: {lote_limpio} ({rep['ha']} ha) | EPSG:2202 | {rep['fecha']}", ln=True)
-        pdf.line(10, 29, 205, 29)
-        pdf.set_xy(10, 33)
+        cult_limpio = str(rep.get("cultivar", "Elaeis guineensis")).encode("latin-1", "replace").decode("latin-1")
+        ruta_logo = obtener_ruta_logo()
 
-        pdf.set_font("Helvetica", "B", 10.5)
-        pdf.set_text_color(11, 79, 138)
-        pdf.cell(195, 6, "1. RESUMEN DE INDICADORES SATELITALES, SUELO (ISRIC) Y CLIMA", ln=True)
-        pdf.set_font("Helvetica", "", 8.8)
-        pdf.set_text_color(20, 20, 20)
+        def dibujar_encabezado_pagina(titulo_pag, subtitulo_pag):
+            pdf.set_fill_color(11, 79, 138)
+            pdf.rect(10, 8, 195, 22, style="F")
+            if ruta_logo:
+                pdf.image(ruta_logo, x=12, y=10, w=17)
 
-        idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
-        resumen_lineas = [
-            f"- Poblacion: {rep['activas']} palmas activas ({rep['densidad']} p/ha) | {rep['fallas']} fallas ({rep['pct_falla']}%) | {rep['resiembras']} resiembras.",
-            f"- Espectral: NDVI = {idx['NDVI']} | NDRE = {idx['NDRE']} | NDWI = {idx['NDWI']} | Clre = {idx['Clre']} | MCARI = {idx['MCARI']}.",
-            f"- Suelo (0-30 cm): {s['clase']} (Arcilla {s['arcilla']}%, Limo {s['limo']}%, Arena {s['arena']}%, pH {s['ph']}, C.Org {s['soc']} g/kg).",
-            f"- Clima & Balance: Rad. NASA {n['rad']} MJ/m2 | HR {n['rh']}% | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm.",
+            pdf.set_xy(32, 10)
+            pdf.set_font("Helvetica", "B", 11.2)
+            pdf.set_text_color(255, 255, 255)
+            pdf.cell(133, 5.5, titulo_pag, ln=False)
+
+            pdf.set_fill_color(21, 128, 61)
+            pdf.rect(167, 10, 35, 17, style="F")
+            pdf.set_xy(168, 11.2)
+            pdf.set_font("Helvetica", "B", 7.0)
+            pdf.set_text_color(255, 255, 255)
+            pdf.multi_cell(33, 3.5, "MARCO RSPO P&C\nSostenibilidad &\nAgricultura 4.0", align="C")
+
+            pdf.set_xy(32, 16.5)
+            pdf.set_font("Helvetica", "", 8.1)
+            pdf.set_text_color(219, 234, 254)
+            pdf.cell(133, 4.5, subtitulo_pag, ln=True)
+
+            pdf.set_x(32)
+            pdf.set_font("Helvetica", "", 7.6)
+            pdf.cell(
+                133,
+                4.2,
+                f"Ing. Andrux Porras | {lote_limpio} ({rep['ha']} ha) | {cult_limpio} | Meta: {rep.get('meta_rff', 24)} t RFF/ha | {rep['fecha']}",
+                ln=True,
+            )
+
+        def dibujar_pie_pagina(num_pag):
+            pdf.set_xy(10, 263)
+            pdf.set_font("Helvetica", "I", 7.5)
+            pdf.set_text_color(100, 116, 139)
+            pdf.cell(
+                195,
+                4,
+                f"Pagina {num_pag} de 3 | AgroPalma Pro 4.0 · Ing. Agr. Andrux Porras | Lote: {lote_limpio} (REGVEN 19N - EPSG:2202)",
+                align="C",
+            )
+
+        # =====================================================================
+        # PAGINA 1: TELEDETECCION MULTIESPECTRAL & FISIOLOGIA
+        # =====================================================================
+        pdf.add_page()
+        dibujar_encabezado_pagina(
+            "AGROPALMA PRO 4.0 - TELEDETECCION MULTIESPECTRAL & FISIOLOGIA",
+            "Diagnostico Satelital Sentinel-2 L2A, Perfil de Suelo ISRIC (0-30 cm) y Balance Hidrico",
+        )
+
+        # 4 Tarjetas de Índices
+        idx = rep["indices"]
+        tarjetas = [
+            ("NDVI (Vigor Dosel)", idx["NDVI"], 0.85, 0.72, 0.50),
+            ("NDRE (Red Edge)", idx["NDRE"], 0.75, 0.55, 0.38),
+            ("NDWI (SWIR Agua)", idx["NDWI"], 0.60, 0.35, 0.25),
+            ("CIre (Clorofila)", idx["Clre"], 3.00, 2.00, 1.40),
         ]
-        for ln_txt in resumen_lineas:
-            pdf.set_x(10)
-            pdf.multi_cell(195, 4.8, ln_txt.encode("latin-1", "replace").decode("latin-1"))
-        pdf.ln(2)
+        y_card, w_card = 33, 46.5
+        for i, (titulo, val, max_v, opt_v, med_v) in enumerate(tarjetas):
+            x_c = 10 + i * (w_card + 3)
+            if val >= opt_v:
+                rgb_st, est_txt = (22, 163, 74), "OPTIMO"
+            elif val >= med_v:
+                rgb_st, est_txt = (217, 119, 6), "MODERADO"
+            else:
+                rgb_st, est_txt = (220, 38, 38), "ATENCION"
 
-        pdf.set_x(10)
-        pdf.set_font("Helvetica", "B", 10.5)
+            pdf.set_fill_color(248, 250, 252)
+            pdf.set_draw_color(203, 213, 225)
+            pdf.rect(x_c, y_card, w_card, 22, style="FD")
+
+            pdf.set_xy(x_c + 2, y_card + 1.5)
+            pdf.set_font("Helvetica", "B", 7.8)
+            pdf.set_text_color(71, 85, 105)
+            pdf.cell(w_card - 4, 4, titulo, ln=True)
+
+            pdf.set_xy(x_c + 2, y_card + 6)
+            pdf.set_font("Helvetica", "B", 13)
+            pdf.set_text_color(*rgb_st)
+            pdf.cell(22, 5.5, f"{val}", ln=False)
+
+            pdf.set_font("Helvetica", "B", 7.0)
+            pdf.cell(w_card - 25, 5.5, est_txt, align="R", ln=True)
+
+            pdf.set_fill_color(226, 232, 240)
+            pdf.rect(x_c + 2, y_card + 15, w_card - 4, 3.5, style="F")
+            fill_w = min(w_card - 4, max(2.0, (val / max_v) * (w_card - 4)))
+            pdf.set_fill_color(*rgb_st)
+            pdf.rect(x_c + 2, y_card + 15, fill_w, 3.5, style="F")
+
+        # Infografía Fisiológica + Suelo + Agua
+        ruta_info1 = _dibujar_infografia_palma_pdf(rep)
+        pdf.image(ruta_info1, x=10, y=58, w=195)
+
+        # 4 Bloques de Diagnóstico
+        pdf.set_xy(10, 123)
+        pdf.set_font("Helvetica", "B", 10.2)
         pdf.set_text_color(11, 79, 138)
-        pdf.cell(195, 6, "2. DIAGNOSTICO INTEGRAL DE LA CONDICION DEL LOTE", ln=True)
-        pdf.set_font("Helvetica", "", 8.8)
-        pdf.set_text_color(20, 20, 20)
-        for d_txt in [
-            f"* Vigor del Dosel: {rep['diag_vigor']}",
-            f"* Estado Clorofilico: {rep['diag_clorofila']}",
-            f"* Condicion Hidrica: {rep['diag_agua']}",
-            f"* Fertilidad Fisica/Quimica: {rep['diag_suelo']}",
-        ]:
-            pdf.set_x(10)
-            pdf.multi_cell(195, 4.8, d_txt.encode("latin-1", "replace").decode("latin-1"))
-        pdf.ln(2)
+        pdf.cell(195, 6, "1. DIAGNOSTICO INTEGRAL DE TELEDETECCION MUNDIAL (MPOB / GAPKI / CENIPALMA / RSPO)", ln=True)
 
-        pdf.set_x(10)
-        pdf.set_font("Helvetica", "B", 10.5)
+        bloques_diag = [
+            ("VIGOR Y DOSEL (ESTANDAR MPOB MALASIA / PTPN - RSPO P7):", rep["diag_vigor"], (22, 163, 74) if idx["NDVI"] >= 0.72 else (217, 119, 6)),
+            ("BORDE ROJO - RED EDGE (N, K, Mg EN HOJA 17):", rep["diag_clorofila"], (22, 163, 74) if idx["NDRE"] >= 0.55 else (217, 119, 6)),
+            ("ESTRES HIDRICO TEMPRANO - BANDA SWIR (RSPO 7.7):", rep["diag_agua"], (220, 38, 38) if rep["bal_30d"] < -30 else (14, 165, 233)),
+            ("FERTILIDAD Y CONSERVACION DE SUELO (0-30 CM - RSPO 7.4):", rep["diag_suelo"], (124, 58, 237)),
+        ]
+
+        y_d = 131
+        for tit_d, desc_d, col_borde in bloques_diag:
+            pdf.set_fill_color(248, 250, 252)
+            pdf.set_draw_color(226, 232, 240)
+            pdf.rect(10, y_d, 195, 22, style="FD")
+            pdf.set_fill_color(*col_borde)
+            pdf.rect(10, y_d, 3.0, 22, style="F")
+
+            pdf.set_xy(15, y_d + 2.0)
+            pdf.set_font("Helvetica", "B", 8.4)
+            pdf.set_text_color(*col_borde)
+            pdf.cell(188, 4.5, tit_d, ln=True)
+
+            pdf.set_x(15)
+            pdf.set_font("Helvetica", "", 8.1)
+            pdf.set_text_color(30, 41, 59)
+            pdf.multi_cell(188, 4.2, desc_d.encode("latin-1", "replace").decode("latin-1"))
+            y_d += 24.5
+
+        # Resumen de censo del lote en Página 1
+        pdf.set_xy(10, 231)
+        pdf.set_fill_color(239, 246, 255)
+        pdf.set_draw_color(147, 197, 253)
+        pdf.rect(10, 231, 195, 24, style="FD")
+        pdf.set_xy(14, 233.5)
+        pdf.set_font("Helvetica", "B", 8.5)
         pdf.set_text_color(11, 79, 138)
-        pdf.cell(195, 6, "3. AJUSTE DE NUTRICION EDAFICA RECOMENDADA", ln=True)
+        pdf.cell(187, 4.5, "INVENTARIO POBLACIONAL Y RADIACION SOLAR DEL LOTE:", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8.1)
+        pdf.set_text_color(30, 41, 59)
+        res_censo = (
+            f"Palmas Activas: {rep['activas']:,} ({rep['densidad']} p/ha) | Fallas: {rep['fallas']:,} ({rep['pct_falla']}%) | "
+            f"Resiembras: {rep['resiembras']:,} | Base Calculo Nutricional: {rep['palmas_calc']:,} palmas.\n"
+            f"Radiacion NASA POWER: {rep['nasa']['rad']} MJ/m2 | Humedad Relativa: {rep['nasa']['rh']}% | "
+            f"ETo Diaria: {rep['eto_hoy']} mm/dia | Balance Hidrico 30d: {rep['bal_30d']} mm."
+        )
+        pdf.multi_cell(187, 4.3, res_censo.encode("latin-1", "replace").decode("latin-1"))
+
+        dibujar_pie_pagina(1)
+
+        # =====================================================================
+        # PAGINA 2: FERTILIZACION EDAFICA, ZONIFICACION & HUMEDAD
+        # =====================================================================
+        pdf.add_page()
+        dibujar_encabezado_pagina(
+            "AGROPALMA PRO 4.0 - PLAN DE FERTILIZACION EDAFICA",
+            "Zonificacion Radial (Plato / Palera), Humedad (% CC) y Prescripcion por Palma y Lote",
+        )
+
+        # Infografía Página 2: Zonificación Radial + Termómetro Humedad (% CC)
+        ruta_info2 = _dibujar_guia_edafica_humedad_pdf(rep)
+        pdf.image(ruta_info2, x=10, y=34, w=195)
+
+        # Tabla de Fertilización Edáfica
+        pdf.set_xy(10, 105)
+        pdf.set_font("Helvetica", "B", 10.2)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, f"2. PRESCRIPCION DE FERTILIZACION EDAFICA ({rep['palmas_calc']:,} PALMAS BASE)", ln=True)
 
         pdf.set_x(10)
-        pdf.set_fill_color(230, 238, 248)
+        pdf.set_fill_color(219, 234, 254)
+        pdf.set_draw_color(148, 163, 184)
         pdf.set_font("Helvetica", "B", 8.2)
-        pdf.set_text_color(10, 10, 10)
-        pdf.cell(62, 6, "Fuente / Nutriente", border=1, fill=True)
-        pdf.cell(26, 6, "g / Palma", border=1, align="C", fill=True)
-        pdf.cell(28, 6, "Total Lote (kg)", border=1, align="C", fill=True)
-        pdf.cell(79, 6, "Criterio Tecnico", border=1, fill=True, ln=True)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(56, 7.5, "Fuente / Nutriente", border=1, fill=True)
+        pdf.cell(24, 7.5, "Dosis/Palma", border=1, align="C", fill=True)
+        pdf.cell(28, 7.5, "Total Lote (kg)", border=1, align="C", fill=True)
+        pdf.cell(87, 7.5, "Zona de Aplicacion & Justificacion Agronomica", border=1, fill=True, ln=True)
 
-        pdf.set_font("Helvetica", "", 8)
-        for row in rep["plan_edafico"]:
+        pdf.set_font("Helvetica", "", 7.9)
+        total_kg_lote = 0.0
+        for idx_r, row in enumerate(rep["plan_edafico"]):
             pdf.set_x(10)
-            pdf.cell(62, 6, row["Fuente / Nutriente"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
-            pdf.cell(26, 6, f"{row['Dosis_g_palma']} g", border=1, align="C")
-            pdf.cell(28, 6, f"{row['Total_Lote_kg']} kg", border=1, align="C")
-            pdf.cell(79, 6, row["Justificacion"][:46].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
-        pdf.ln(3)
+            pdf.set_fill_color(248, 250, 252) if idx_r % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            f_txt = str(row["Fuente / Nutriente"])[:33].encode("latin-1", "replace").decode("latin-1")
+            j_txt = str(row["Justificacion"])[:54].encode("latin-1", "replace").decode("latin-1")
+            kg_val = float(row["Total_Lote_kg"])
+            total_kg_lote += kg_val
+            pdf.cell(56, 7.2, f_txt, border=1, fill=True)
+            pdf.cell(24, 7.2, f"{row['Dosis_g_palma']} g", border=1, align="C", fill=True)
+            pdf.cell(28, 7.2, f"{kg_val:,.1f} kg", border=1, align="C", fill=True)
+            pdf.cell(87, 7.2, j_txt, border=1, fill=True, ln=True)
 
+        # Fila de Total Insumos Edáficos
         pdf.set_x(10)
-        pdf.set_font("Helvetica", "B", 10.5)
-        pdf.set_text_color(11, 79, 138)
-        pdf.cell(195, 6, "4. AJUSTE DE NUTRICION FOLIAR (RESIEMBRAS Y RECUPERACION)", ln=True)
-
-        pdf.set_x(10)
-        pdf.set_fill_color(230, 238, 248)
+        pdf.set_fill_color(226, 232, 240)
         pdf.set_font("Helvetica", "B", 8.2)
-        pdf.set_text_color(10, 10, 10)
-        pdf.cell(62, 6, "Formulacion Foliar", border=1, fill=True)
-        pdf.cell(32, 6, "Dosis / 200 L", border=1, align="C", fill=True)
-        pdf.cell(42, 6, "Frecuencia", border=1, fill=True)
-        pdf.cell(59, 6, "Objetivo Fisiologico", border=1, fill=True, ln=True)
+        pdf.cell(80, 7.2, "REQUERIMIENTO TOTAL DE FERTILIZANTES EN EL LOTE:", border=1, fill=True)
+        pdf.cell(28, 7.2, f"{total_kg_lote:,.1f} kg", border=1, align="C", fill=True)
+        pdf.cell(87, 7.2, f"Equivalente a {total_kg_lote / 50.0:,.1f} sacos de 50 kg", border=1, fill=True, ln=True)
 
-        pdf.set_font("Helvetica", "", 8)
-        for row in rep["plan_foliar"]:
+        # Caja Protocolo RSPO Criterios 7.4 y 7.7
+        pdf.set_xy(10, 165)
+        pdf.set_fill_color(254, 252, 232)
+        pdf.set_draw_color(202, 138, 4)
+        pdf.rect(10, 165, 195, 42, style="FD")
+        pdf.set_xy(14, 168)
+        pdf.set_font("Helvetica", "B", 9.0)
+        pdf.set_text_color(161, 98, 7)
+        pdf.cell(187, 5, "PROTOCOLO RSPO CRITERIOS 7.4 Y 7.7 (PROTECCION HIDRICA Y EFICIENCIA EDAFICA):", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8.1)
+        pdf.set_text_color(30, 41, 59)
+        pdf.multi_cell(
+            187,
+            4.5,
+            "1. Fraccionamiento: Dividir la dosis anual de N y K en 3 a 4 aplicaciones coincidiendo con suelo humedo (70%-90% CC).\n"
+            "2. Zona de Exclusion Hidrica: Mantener franja ribereña sin fertilizacion quimica a menos de 5-10 m de canales y drenajes.\n"
+            "3. Incompatibilidad Quimica: Separar minimo 30 dias la aplicacion de Cal Dolomita / Roca Fosforica respecto a la Urea.\n"
+            "4. Cobertura y Palera: Depositar los fertilizantes solubles sobre la palera (2.5-4.5 m) para reducir escorrentia superficial.",
+        )
+
+        # Resumen de estado hídrico actual para aplicación
+        col_h_box = (22, 163, 74) if rep["humedad_cc_pct"] == 80 else (220, 38, 38)
+        pdf.set_xy(10, 214)
+        pdf.set_fill_color(248, 250, 252)
+        pdf.set_draw_color(*col_h_box)
+        pdf.rect(10, 214, 195, 22, style="FD")
+        pdf.set_xy(14, 217)
+        pdf.set_font("Helvetica", "B", 8.6)
+        pdf.set_text_color(*col_h_box)
+        pdf.cell(187, 5, f"CONDICION ACTUAL DE HUMEDAD EN EL LOTE ({rep['humedad_cc_pct']}% CAPACIDAD DE CAMPO):", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(187, 5, rep["estado_hum_suelo"].encode("latin-1", "replace").decode("latin-1"), ln=True)
+
+        dibujar_pie_pagina(2)
+
+        # =====================================================================
+        # PAGINA 3: PROGRAMA FOLIAR CLIMATICO & AUDITORIA RSPO
+        # =====================================================================
+        pdf.add_page()
+        dibujar_encabezado_pagina(
+            "AGROPALMA PRO 4.0 - PROGRAMA FOLIAR CLIMATICO & AUDITORIA RSPO",
+            "Formulacion Foliar Adaptada al Clima Local (Agrotin SL) y Matriz de Cumplimiento P&C",
+        )
+
+        # Tabla 3: Programa Foliar
+        pdf.set_xy(10, 35)
+        pdf.set_font("Helvetica", "B", 10.2)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "3. PROGRAMA DE NUTRICION FOLIAR Y COADYUVANCIA (TANQUE DE 200 LITROS)", ln=True)
+
+        pdf.set_x(10)
+        pdf.set_fill_color(220, 252, 231)
+        pdf.set_draw_color(148, 163, 184)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(56, 7.5, "Producto / Mezcla Foliar", border=1, fill=True)
+        pdf.cell(30, 7.5, "Dosis / 200 L", border=1, align="C", fill=True)
+        pdf.cell(42, 7.5, "Horario / Frecuencia", border=1, fill=True)
+        pdf.cell(67, 7.5, "Accion Fisiologica y Climatica", border=1, fill=True, ln=True)
+
+        pdf.set_font("Helvetica", "", 7.9)
+        for idx_r, row in enumerate(rep["plan_foliar"]):
             pdf.set_x(10)
-            pdf.cell(62, 6, row["Producto Foliar"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
-            pdf.cell(32, 6, row["Dosis_por_200L"].encode("latin-1", "replace").decode("latin-1"), border=1, align="C")
-            pdf.cell(42, 6, row["Frecuencia"][:24].encode("latin-1", "replace").decode("latin-1"), border=1)
-            pdf.cell(59, 6, row["Objetivo"][:34].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
+            pdf.set_fill_color(248, 250, 252) if idx_r % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            p_txt = str(row["Producto Foliar"])[:34].encode("latin-1", "replace").decode("latin-1")
+            d_txt = str(row["Dosis_por_200L"])[:18].encode("latin-1", "replace").decode("latin-1")
+            fr_txt = str(row["Frecuencia"])[:25].encode("latin-1", "replace").decode("latin-1")
+            ob_txt = str(row["Objetivo"])[:44].encode("latin-1", "replace").decode("latin-1")
+            pdf.cell(56, 7.5, p_txt, border=1, fill=True)
+            pdf.cell(30, 7.5, d_txt, border=1, align="C", fill=True)
+            pdf.cell(42, 7.5, fr_txt, border=1, fill=True)
+            pdf.cell(67, 7.5, ob_txt, border=1, fill=True, ln=True)
+
+        # Caja Preparación de Tanque 200 L (Agrotin SL)
+        pdf.set_xy(10, 78)
+        pdf.set_fill_color(240, 249, 255)
+        pdf.set_draw_color(14, 165, 233)
+        pdf.rect(10, 78, 195, 34, style="FD")
+        pdf.set_xy(14, 80.5)
+        pdf.set_font("Helvetica", "B", 8.8)
+        pdf.set_text_color(3, 105, 161)
+        pdf.cell(187, 5, "PREPARACION DE TANQUE DE 200 L (PROTOCOLO AGROTIN SL):", ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8.0)
+        pdf.set_text_color(30, 41, 59)
+        pdf.multi_cell(
+            187,
+            4.3,
+            "1. Llenar el tanque hasta la mitad con agua limpia y agregar Agrotin SL para regular el pH de mezcla a 6.5 - 7.0.\n"
+            "2. Incorporar los micronutrientes quelatados (Boro + Zinc) y sales (Sulfato de Magnesio + Urea Baja Biuret) agitando.\n"
+            "3. Completar volumen a 200 L y aplicar dirigiendo la boquilla al tercio medio y flecha apical en horas frescas.",
+        )
+
+        # Matriz de Cumplimiento RSPO (Principios 1, 3, 6 y 7)
+        pdf.set_xy(10, 119)
+        pdf.set_font("Helvetica", "B", 10.2)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "4. MATRIZ DE CUMPLIMIENTO RSPO (PRINCIPIOS Y CRITERIOS P&C)", ln=True)
+
+        pdf.set_x(10)
+        pdf.set_fill_color(21, 128, 61)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.cell(44, 7.0, "Principio / Criterio RSPO", border=1, fill=True)
+        pdf.cell(117, 7.0, "Evidencia Tecnica y Respaldo AgroPalma Pro 4.0", border=1, fill=True)
+        pdf.cell(34, 7.0, "Estado Auditoria", border=1, align="C", fill=True, ln=True)
+
+        matriz_rspo = [
+            ("Principio 1: Transparencia", "Trazabilidad georreferenciada en REGVEN 19N (EPSG:2202) y bitacora digital.", "CUMPLE"),
+            ("Principio 3: Productividad", "Plan nutricional ajustado por extraccion de RFF y monitoreo satelital.", "CUMPLE"),
+            ("Principio 6: Seguridad Laboral", "Ventanas horarias de aplicacion foliar definidas segun estres termico.", "CUMPLE"),
+            ("Criterio 7.1 y 7.2: MIP", "Deteccion temprana de vigor bajo (NDVI/NDRE) sin expandir frontera.", "CUMPLE"),
+            ("Criterio 7.4 y 7.7: Agua/Suelo", "Dosis fraccionadas segun humedad (% CC) y proteccion de drenajes.", "CUMPLE"),
+        ]
+        pdf.set_font("Helvetica", "", 7.9)
+        for idx_m, (princ, evid, est_m) in enumerate(matriz_rspo):
+            pdf.set_x(10)
+            pdf.set_fill_color(248, 250, 252) if idx_m % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            pdf.set_text_color(15, 23, 42)
+            pdf.cell(44, 7.2, princ, border=1, fill=True)
+            pdf.cell(117, 7.2, evid, border=1, fill=True)
+            pdf.set_font("Helvetica", "B", 7.8)
+            pdf.set_text_color(21, 128, 61)
+            pdf.cell(34, 7.2, est_m, border=1, align="C", fill=True, ln=True)
+            pdf.set_font("Helvetica", "", 7.9)
+
+        # Bloque de Doble Firma (Ingeniero Agrónomo y Gerente/Encargado de Finca)
+        pdf.line(25, 226, 95, 226)
+        pdf.line(120, 226, 190, 226)
+
+        pdf.set_xy(25, 228)
+        pdf.set_font("Helvetica", "B", 8.8)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(70, 4.5, "Ing. Agr. Andrux Porras", align="C", ln=False)
+        pdf.set_x(120)
+        pdf.cell(70, 4.5, "Gerencia / Administracion de Finca", align="C", ln=True)
+
+        pdf.set_xy(25, 233)
+        pdf.set_font("Helvetica", "", 7.8)
+        pdf.set_text_color(71, 85, 105)
+        pdf.cell(70, 4.2, "Sanidad Vegetal, Nutricion & Geomatica", align="C", ln=False)
+        pdf.set_x(120)
+        pdf.cell(70, 4.2, "Recepcion y Conformidad Tecnica", align="C", ln=True)
+
+        dibujar_pie_pagina(3)
 
         return bytes(pdf.output())
     except Exception:
