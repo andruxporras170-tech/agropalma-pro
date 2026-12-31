@@ -1284,6 +1284,382 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
             st.caption(f"📌 **{nt['fecha']}**: {nt['nota']}")
 
 # ==============================================================================
+# 4C. MÓDULO DE INFORME TÉCNICO AGRONÓMICO, NUTRICIÓN Y EXPORTACIÓN (PDF / EXCEL / KML)
+# ==============================================================================
+def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
+    lat_c = info_l.get("lat", palmas_lote[0]["lat"] if palmas_lote else 8.9115)
+    lon_c = info_l.get("lon", palmas_lote[0]["lon"] if palmas_lote else -71.6512)
+    ha_lote = float(info_l.get("ha", round(len(palmas_lote) / 143.0, 2) if palmas_lote else 1.0))
+
+    sanas = len([p for p in palmas_lote if p["estado"] == "Sana"])
+    resiembras = len([p for p in palmas_lote if p["estado"] == "Resiembra"])
+    fallas = len([p for p in palmas_lote if p["estado"] == "Falla"])
+    total_pos = len(palmas_lote)
+    activas = sanas + resiembras
+    pct_falla = round((fallas / total_pos) * 100, 1) if total_pos > 0 else 0.0
+    densidad = round(activas / ha_lote, 1) if ha_lote > 0 else 143.0
+
+    if lote_act in st.session_state.lotes_kml and info_l.get("geojson"):
+        geom_p = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
+        idx_v = calcular_indices_espectrales_lote(geom_p, palmas_lote)
+    else:
+        idx_v = {"NDVI": 0.69, "NDRE": 0.58, "NDWI": 0.38, "Clre": 2.02, "MCARI": 0.51, "fecha_img": "Reciente"}
+
+    suelo = obtener_soilgrids_isric(lat_c, lon_c)
+    nasa = obtener_nasa_power_lote(lat_c, lon_c)
+    clima = obtener_clima_openmeteo_local(lat_c, lon_c)
+
+    eto_hoy, bal_30d, lluvia_30d = 4.1, -45.0, 80.0
+    if clima and "daily" in clima:
+        lluv = clima["daily"].get("precipitation_sum", [])
+        et_l = clima["daily"].get("et0_fao_evapotranspiration", [])
+        idx_h = min(30, len(lluv) - 1)
+        lluvia_30d = round(sum(x or 0.0 for x in lluv[:idx_h]), 1)
+        et_30d = round(sum(x or 4.0 for x in et_l[:idx_h]), 1)
+        bal_30d = round(lluvia_30d - et_30d, 1)
+        if len(et_l) > idx_h and et_l[idx_h] is not None:
+            eto_hoy = round(float(et_l[idx_h]), 1)
+
+    diag_vigor = (
+        "Vigor alto y dosel cerrado óptimo."
+        if idx_v["NDVI"] >= 0.75
+        else ("Vigor moderado con espacios abiertos o estrés leve." if idx_v["NDVI"] >= 0.62 else "Vigor bajo; requiere recuperación foliar y resiembra.")
+    )
+    diag_clorofila = (
+        "Buena concentración de clorofila y nitrógeno foliar."
+        if idx_v["NDRE"] >= 0.62 and idx_v["Clre"] >= 2.1
+        else "Clorofila moderada/baja (NDRE/Clre); indica necesidad de refuerzo en Nitrógeno (N), Magnesio (Mg) y Boro (B)."
+    )
+    diag_agua = (
+        f"Déficit hídrico acumulado de {bal_30d} mm en 30 días (ETo {eto_hoy} mm/d); prioridad en retención de humedad y Potasio (K) para regulación estomática."
+        if bal_30d < -30
+        else f"Balance hídrico estable ({bal_30d} mm en 30 días); condiciones favorables para absorción radicular."
+    )
+    diag_suelo = (
+        f"Suelo {suelo['clase']} ({suelo['arcilla']}% arcilla, pH {suelo['ph']}, C.Org {suelo['soc']} g/kg). "
+        + ("pH ligeramente ácido: conviene fraccionar fuentes nitrogenadas y aportar calcio/magnesio (dolomita o kieserita) para evitar bloqueo de fósforo." if suelo["ph"] < 5.8 else "pH adecuado para disponibilidad de macronutrientes.")
+    )
+
+    palmas_calc = activas if activas > 0 else int(round(ha_lote * 143))
+    factor_k = 1.15 if bal_30d < -40 else 1.0
+    factor_n = 1.12 if idx_v["NDRE"] < 0.60 else 1.0
+
+    plan_edafico = [
+        {
+            "Fuente / Nutriente": "Urea / Nitrato de Amonio (N)",
+            "Dosis_g_palma": int(round(1200 * factor_n)),
+            "Total_Lote_kg": round((1200 * factor_n * palmas_calc) / 1000.0, 1),
+            "Justificacion": f"Ajustado por NDRE={idx_v['NDRE']} y Clre={idx_v['Clre']} en suelo {suelo['clase']}.",
+        },
+        {
+            "Fuente / Nutriente": "Muriato de Potasio - KCl (K2O)",
+            "Dosis_g_palma": int(round(1800 * factor_k)),
+            "Total_Lote_kg": round((1800 * factor_k * palmas_calc) / 1000.0, 1),
+            "Justificacion": f"Refuerzo osmótico por balance hídrico ({bal_30d} mm) y ETo ({eto_hoy} mm/d).",
+        },
+        {
+            "Fuente / Nutriente": "Kieserita / Sulfato de Magnesio (MgO + S)",
+            "Dosis_g_palma": 750,
+            "Total_Lote_kg": round((750 * palmas_calc) / 1000.0, 1),
+            "Justificacion": f"Núcleo de clorofila para elevar MCARI ({idx_v['MCARI']}) y fotosíntesis (Rad. {nasa['rad']} MJ/m²).",
+        },
+        {
+            "Fuente / Nutriente": "Borax Granular (B 11%)",
+            "Dosis_g_palma": 120,
+            "Total_Lote_kg": round((120 * palmas_calc) / 1000.0, 1),
+            "Justificacion": "Prevención de deformación de flecha y cuajado de racimos.",
+        },
+        {
+            "Fuente / Nutriente": "Enmienda Calcárea / Dolomita",
+            "Dosis_g_palma": 1000 if suelo["ph"] < 5.8 else 400,
+            "Total_Lote_kg": round(((1000 if suelo["ph"] < 5.8 else 400) * palmas_calc) / 1000.0, 1),
+            "Justificacion": f"Corrección progresiva de pH ({suelo['ph']}) en capa arable 0–30 cm.",
+        },
+    ]
+
+    plan_foliar = [
+        {
+            "Producto Foliar": "Boro + Zinc Quelatado (B + Zn)",
+            "Dosis_por_200L": "400 cc + 300 g",
+            "Frecuencia": "Cada 30 días (2 ciclos)",
+            "Objetivo": f"Activar meristemo apical y elongación foliar (NDWI={idx_v['NDWI']}).",
+        },
+        {
+            "Producto Foliar": "Nitrógeno Foliar + Magnesio + Aminoácidos",
+            "Dosis_por_200L": "1.5 L + 1.0 kg",
+            "Frecuencia": "Cada 21 días en resiembras y zonas bajas",
+            "Objetivo": f"Recuperar índice clorofílico Clre ({idx_v['Clre']}) sin quemar follaje.",
+        },
+        {
+            "Producto Foliar": "Fosfito de Potasio (0-30-20)",
+            "Dosis_por_200L": "1.0 L",
+            "Frecuencia": "Pre-lluvias o estrés hídrico",
+            "Objetivo": f"Inducción de defensa y tolerancia hídrica (HR {nasa['rh']}%).",
+        },
+    ]
+
+    return {
+        "lote": lote_act,
+        "fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "ha": ha_lote,
+        "sanas": sanas,
+        "resiembras": resiembras,
+        "fallas": fallas,
+        "total_pos": total_pos,
+        "activas": activas,
+        "pct_falla": pct_falla,
+        "densidad": densidad,
+        "indices": idx_v,
+        "suelo": suelo,
+        "nasa": nasa,
+        "eto_hoy": eto_hoy,
+        "bal_30d": bal_30d,
+        "lluvia_30d": lluvia_30d,
+        "diag_vigor": diag_vigor,
+        "diag_clorofila": diag_clorofila,
+        "diag_agua": diag_agua,
+        "diag_suelo": diag_suelo,
+        "plan_edafico": plan_edafico,
+        "plan_foliar": plan_foliar,
+    }
+
+def exportar_informe_pdf(rep):
+    if not FPDF_DISPONIBLE:
+        return b""
+    pdf = FPDF(orientation="P", unit="mm", format="Letter")
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+
+    ruta_logo = obtener_ruta_logo()
+    if ruta_logo:
+        pdf.image(ruta_logo, x=10, y=10, w=18)
+
+    pdf.set_xy(31, 11)
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(170, 6, "INFORME TECNICO AGRONOMICO Y PLAN NUTRICIONAL", ln=True)
+
+    pdf.set_x(31)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.set_text_color(60, 60, 60)
+    pdf.cell(170, 5, f"Ing. Andrux Porras | Lote: {rep['lote']} ({rep['ha']} ha) | EPSG:2202 | Fecha: {rep['fecha']}", ln=True)
+    pdf.line(10, 29, 205, 29)
+    pdf.ln(6)
+
+    pdf.set_font("Helvetica", "B", 10.5)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(0, 6, "1. RESUMEN DE INDICADORES SATELITALES, SUELO (ISRIC) Y CLIMA (NASA / OPEN-METEO)", ln=True)
+    pdf.set_font("Helvetica", "", 8.8)
+    pdf.set_text_color(20, 20, 20)
+
+    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
+    resumen_lineas = [
+        f"- Poblacion: {rep['activas']} palmas activas ({rep['densidad']} p/ha) | {rep['fallas']} fallas ({rep['pct_falla']}%) | {rep['resiembras']} resiembras.",
+        f"- Espectral: NDVI = {idx['NDVI']} | NDRE = {idx['NDRE']} | NDWI (Humedad) = {idx['NDWI']} | Clre = {idx['Clre']} | MCARI = {idx['MCARI']}.",
+        f"- Suelo (0-30 cm): {s['clase']} (Arcilla {s['arcilla']}%, Limo {s['limo']}%, Arena {s['arena']}%, pH {s['ph']}, C.Org {s['soc']} g/kg).",
+        f"- Clima & Balance: Radiacion NASA {n['rad']} MJ/m2 | HR {n['rh']}% | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm.",
+    ]
+    for ln_txt in resumen_lineas:
+        pdf.multi_cell(0, 4.8, ln_txt.encode("latin-1", "replace").decode("latin-1"))
+    pdf.ln(2)
+
+    pdf.set_font("Helvetica", "B", 10.5)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(0, 6, "2. DIAGNOSTICO INTEGRAL DE LA CONDICION DEL LOTE", ln=True)
+    pdf.set_font("Helvetica", "", 8.8)
+    pdf.set_text_color(20, 20, 20)
+    for d_txt in [
+        f"* Vigor del Dosel: {rep['diag_vigor']}",
+        f"* Estado Clorofilico: {rep['diag_clorofila']}",
+        f"* Condicion Hidrica: {rep['diag_agua']}",
+        f"* Fertilidad Fisica/Quimica: {rep['diag_suelo']}",
+    ]:
+        pdf.multi_cell(0, 4.8, d_txt.encode("latin-1", "replace").decode("latin-1"))
+    pdf.ln(2)
+
+    pdf.set_font("Helvetica", "B", 10.5)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(0, 6, "3. AJUSTE DE NUTRICION EDAFICA RECOMENDADA", ln=True)
+
+    pdf.set_fill_color(230, 238, 248)
+    pdf.set_font("Helvetica", "B", 8.2)
+    pdf.set_text_color(10, 10, 10)
+    pdf.cell(62, 6, "Fuente / Nutriente", border=1, fill=True)
+    pdf.cell(26, 6, "g / Palma", border=1, align="C", fill=True)
+    pdf.cell(28, 6, "Total Lote (kg)", border=1, align="C", fill=True)
+    pdf.cell(79, 6, "Criterio Tecnico", border=1, fill=True, ln=True)
+
+    pdf.set_font("Helvetica", "", 8)
+    for row in rep["plan_edafico"]:
+        pdf.cell(62, 6, row["Fuente / Nutriente"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
+        pdf.cell(26, 6, f"{row['Dosis_g_palma']} g", border=1, align="C")
+        pdf.cell(28, 6, f"{row['Total_Lote_kg']} kg", border=1, align="C")
+        pdf.cell(79, 6, row["Justificacion"][:46].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
+    pdf.ln(3)
+
+    pdf.set_font("Helvetica", "B", 10.5)
+    pdf.set_text_color(11, 79, 138)
+    pdf.cell(0, 6, "4. AJUSTE DE NUTRICION FOLIAR (RESIEMBRAS Y RECUPERACION)", ln=True)
+
+    pdf.set_fill_color(230, 238, 248)
+    pdf.set_font("Helvetica", "B", 8.2)
+    pdf.set_text_color(10, 10, 10)
+    pdf.cell(62, 6, "Formulacion Foliar", border=1, fill=True)
+    pdf.cell(32, 6, "Dosis / 200 L", border=1, align="C", fill=True)
+    pdf.cell(42, 6, "Frecuencia", border=1, fill=True)
+    pdf.cell(59, 6, "Objetivo Fisiologico", border=1, fill=True, ln=True)
+
+    pdf.set_font("Helvetica", "", 8)
+    for row in rep["plan_foliar"]:
+        pdf.cell(62, 6, row["Producto Foliar"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
+        pdf.cell(32, 6, row["Dosis_por_200L"].encode("latin-1", "replace").decode("latin-1"), border=1, align="C")
+        pdf.cell(42, 6, row["Frecuencia"][:24].encode("latin-1", "replace").decode("latin-1"), border=1)
+        pdf.cell(59, 6, row["Objetivo"][:34].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
+
+    return bytes(pdf.output())
+
+def exportar_informe_excel(rep, palmas_lote):
+    buf = BytesIO()
+    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
+    df_resumen = pd.DataFrame([
+        {"Parametro": "Lote", "Valor": rep["lote"]},
+        {"Parametro": "Fecha Informe", "Valor": rep["fecha"]},
+        {"Parametro": "Area Neta (ha)", "Valor": rep["ha"]},
+        {"Parametro": "Palmas Activas", "Valor": rep["activas"]},
+        {"Parametro": "Fallas (%)", "Valor": f"{rep['fallas']} ({rep['pct_falla']}%)"},
+        {"Parametro": "NDVI / NDRE / NDWI", "Valor": f"{idx['NDVI']} / {idx['NDRE']} / {idx['NDWI']}"},
+        {"Parametro": "Clre / MCARI", "Valor": f"{idx['Clre']} / {idx['MCARI']}"},
+        {"Parametro": "Textura Suelo (ISRIC 0-30cm)", "Valor": f"{s['clase']} (Arc {s['arcilla']}%, Lim {s['limo']}%, Are {s['arena']}%)"},
+        {"Parametro": "pH / Carbono Organico", "Valor": f"{s['ph']} / {s['soc']} g/kg"},
+        {"Parametro": "NASA POWER Rad / HR / ETo", "Valor": f"{n['rad']} MJ/m2 | {n['rh']}% | {rep['eto_hoy']} mm/d"},
+        {"Parametro": "Balance Hidrico 30 dias", "Valor": f"{rep['bal_30d']} mm"},
+        {"Parametro": "Diagnostico Vigor", "Valor": rep["diag_vigor"]},
+        {"Parametro": "Diagnostico Clorofila", "Valor": rep["diag_clorofila"]},
+        {"Parametro": "Diagnostico Hidrico", "Valor": rep["diag_agua"]},
+        {"Parametro": "Diagnostico Suelo", "Valor": rep["diag_suelo"]},
+    ])
+    df_edafico = pd.DataFrame(rep["plan_edafico"])
+    df_foliar = pd.DataFrame(rep["plan_foliar"])
+
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df_resumen.to_excel(writer, sheet_name="Diagnostico_Lote", index=False)
+        df_edafico.to_excel(writer, sheet_name="Nutricion_Edafica", index=False)
+        df_foliar.to_excel(writer, sheet_name="Nutricion_Foliar", index=False)
+        if palmas_lote:
+            pd.DataFrame(palmas_lote).to_excel(writer, sheet_name="Conteo_Palmas_2202", index=False)
+
+    return buf.getvalue()
+
+def exportar_informe_kml(rep, info_l, palmas_lote):
+    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
+    desc_html = (
+        f"<![CDATA["
+        f"<h3>Informe Tecnico Lote {rep['lote']} ({rep['ha']} ha)</h3>"
+        f"<p><b>Indices:</b> NDVI={idx['NDVI']} | NDRE={idx['NDRE']} | NDWI={idx['NDWI']} | Clre={idx['Clre']} | MCARI={idx['MCARI']}</p>"
+        f"<p><b>Suelo ISRIC:</b> {s['clase']} (pH {s['ph']}, Arcilla {s['arcilla']}%)</p>"
+        f"<p><b>Clima:</b> Rad {n['rad']} MJ/m2 | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm</p>"
+        f"<p><b>Diagnostico:</b> {rep['diag_vigor']} {rep['diag_clorofila']} {rep['diag_agua']}</p>"
+        f"]]>"
+    )
+
+    kml_parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<kml xmlns="http://opengis.net">',
+        "<Document>",
+        f"<name>AgroPalma_{rep['lote']}_Informe_Nutricional</name>",
+        '<Style id="sana"><IconStyle><color>ff76e600</color><scale>0.6</scale></IconStyle></Style>',
+        '<Style id="falla"><IconStyle><color>ff4417ff</color><scale>0.7</scale></IconStyle></Style>',
+        '<Style id="resiembra"><IconStyle><color>ff15ccfa</color><scale>0.6</scale></IconStyle></Style>',
+        '<Style id="polyLote"><LineStyle><color>ff1e1eff</color><width>3</width></LineStyle><PolyStyle><color>3322c55e</color></PolyStyle></Style>',
+    ]
+
+    if info_l.get("geojson"):
+        try:
+            geom = gpd.read_file(BytesIO(info_l["geojson"].encode("utf-8"))).geometry.iloc[0]
+            poly = geom if geom.geom_type == "Polygon" else list(geom.geoms)[0]
+            coords_str = " ".join([f"{x},{y},0" for x, y in poly.exterior.coords])
+            kml_parts.append(
+                f"<Placemark><name>Lote {rep['lote']} (NDVI {idx['NDVI']})</name>"
+                f"<description>{desc_html}</description><styleUrl>#polyLote</styleUrl>"
+                f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_str}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
+                f"</Placemark>"
+            )
+        except Exception:
+            pass
+
+    for p in palmas_lote:
+        st_id = "sana" if p["estado"] == "Sana" else ("falla" if p["estado"] == "Falla" else "resiembra")
+        kml_parts.append(
+            f"<Placemark><name>{p['id']} ({p['estado']})</name>"
+            f"<description>Lote: {p['lote']} | Este: {p.get('este_x','')} | Norte: {p.get('norte_y','')}</description>"
+            f"<styleUrl>#{st_id}</styleUrl>"
+            f"<Point><coordinates>{p['lon']},{p['lat']},0</coordinates></Point></Placemark>"
+        )
+
+    kml_parts.append("</Document></kml>")
+    return "\n".join(kml_parts).encode("utf-8")
+
+def renderizar_dock_informe_nutricion(lote_act, info_l, palmas_lote):
+    rep = generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote)
+
+    st.markdown(
+        f"""
+        <div style="background:#131221; color:#f8fafc; border-radius:10px; padding:10px; border:1px solid #2e2c48; margin-bottom:6px; font-size:11px; line-height:1.4;">
+            <div style="font-weight:800; font-size:12.5px; color:#38bdf8; margin-bottom:5px;">📋 Diagnóstico Técnico · {lote_act}</div>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>🌿 Dosel (NDVI {rep['indices']['NDVI']}):</b> {rep['diag_vigor']}</p>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>🧪 Clorofila (NDRE {rep['indices']['NDRE']} / Clre {rep['indices']['Clre']}):</b> {rep['diag_clorofila']}</p>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>💧 Hídrico ({rep['bal_30d']} mm / ETo {rep['eto_hoy']} mm/d):</b> {rep['diag_agua']}</p>
+            <p style="margin:3px 0; color:#e2e8f0;"><b>🧱 Suelo ({rep['suelo']['clase']} · pH {rep['suelo']['ph']}):</b> {rep['diag_suelo']}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("**🌱 Ajuste Nutrición Edáfica (g/palma y kg/lote):**")
+    st.dataframe(pd.DataFrame(rep["plan_edafico"]), hide_index=True, use_container_width=True)
+
+    st.markdown("**💦 Ajuste Nutrición Foliar (por tanque de 200 L):**")
+    st.dataframe(pd.DataFrame(rep["plan_foliar"]), hide_index=True, use_container_width=True)
+
+    c_ex1, c_ex2, c_ex3 = st.columns(3)
+    with c_ex1:
+        if FPDF_DISPONIBLE:
+            st.download_button(
+                "📄 PDF",
+                data=exportar_informe_pdf(rep),
+                file_name=f"Informe_Tecnico_{lote_act}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+            )
+    with c_ex2:
+        try:
+            excel_bytes = exportar_informe_excel(rep, palmas_lote)
+            st.download_button(
+                "📊 Excel",
+                data=excel_bytes,
+                file_name=f"Plan_Nutricional_{lote_act}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        except Exception:
+            st.download_button(
+                "📊 CSV",
+                data=pd.DataFrame(rep["plan_edafico"]).to_csv(index=False).encode("utf-8"),
+                file_name=f"Plan_Nutricional_{lote_act}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+    with c_ex3:
+        st.download_button(
+            "🌍 KML",
+            data=exportar_informe_kml(rep, info_l, palmas_lote),
+            file_name=f"Lote_{lote_act}_Informe.kml",
+            mime="application/vnd.google-earth.kml+xml",
+            use_container_width=True,
+        )
+
+# ==============================================================================
 # 5. INTERFAZ PRINCIPAL QGIS (ENCABEZADO LIMPIO + PANEL LATERAL + VISOR)
 # ==============================================================================
 lotes_disponibles = list(st.session_state.lotes_kml.keys()) or sorted(list(set(p["lote"] for p in st.session_state.palmas)))
@@ -1531,6 +1907,9 @@ with col_docks:
 
     with st.expander("📚 Capas · NDVI, Suelo ISRIC & NASA POWER", expanded=True):
         renderizar_dock_capas(lote_act, info_lote, palmas_lote)
+    
+    with st.expander("📋 Informe Técnico & Nutrición (PDF · Excel · KML)", expanded=True):
+        renderizar_dock_informe_nutricion(lote_act, info_lote, palmas_lote)
 
 # ==============================================================================
 # 6. LIENZO CENTRAL DEL MAPA SATELITAL (EPSG:2202)
