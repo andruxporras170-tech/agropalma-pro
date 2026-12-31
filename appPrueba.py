@@ -1181,6 +1181,14 @@ def renderizar_dock_capas(lote_act, info_l, palmas_lote):
             ],
             key="capa_activa_visor",
         )
+        st.slider(
+            "OPACIDAD DE LA CAPA (%):",
+            min_value=1,
+            max_value=100,
+            value=25,
+            step=1,
+            key="opacidad_capa_pct",
+        )
 
         nasa = obtener_nasa_power_lote(lat_c, lon_c)
         clima_loc = obtener_clima_openmeteo_local(lat_c, lon_c)
@@ -1555,16 +1563,18 @@ with col_canvas:
 
     LocateControl(auto_start=False, flyTo=True, strings={"title": "Centrar en GPS"}).add_to(m)
 
-    colores_capa = {
-        "NDVI · Vigor General": ("#22c55e", 0.24),
-        "NDRE · Clorofila / Borde Rojo": ("#84cc16", 0.24),
-        "NDWI · Humedad Foliar": ("#0ea5e9", 0.26),
-        "Clre / MCARI · Estrés Nutricional": ("#eab308", 0.24),
+       colores_capa = {
+        "NDVI · Vigor General": "#22c55e",
+        "NDRE · Clorofila / Borde Rojo": "#84cc16",
+        "NDWI · Humedad Foliar": "#0ea5e9",
+        "Clre / MCARI · Estrés Nutricional": "#eab308",
     }
     capa_vis = st.session_state.get("capa_activa_visor", "NDVI · Vigor General")
-    fill_hex, fill_op = colores_capa.get(capa_vis, ("#ff1e1e", 0.03))
+    fill_hex = colores_capa.get(capa_vis, "#22c55e")
+    fill_op = st.session_state.get("opacidad_capa_pct", 25) / 100.0
     if not st.session_state.get("tog_vigor_sat", True):
         fill_hex, fill_op = "#ff1e1e", 0.03
+
 
     if ver_poligonos and st.session_state.lotes_kml:
         lotes_a_dibujar = st.session_state.lotes_kml.items() if mostrar_todos_lotes else [(lote_act, info_lote)]
