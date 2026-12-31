@@ -2108,14 +2108,13 @@ def exportar_informe_pdf(rep):
         pdf.set_x(14)
         pdf.set_font("Helvetica", "", 8.1)
         pdf.set_text_color(30, 41, 59)
-        pdf.multi_cell(
-            187,
-            4.5,
+        txt_proto_edaf = (
             "1. Fraccionamiento: Dividir la dosis anual de N y K en 3 a 4 aplicaciones coincidiendo con suelo humedo (70%-90% CC).\n"
             "2. Zona de Exclusion Hidrica: Mantener franja riberena sin fertilizacion quimica a menos de 5-10 m de canales y drenajes.\n"
             "3. Incompatibilidad Quimica: Separar minimo 30 dias la aplicacion de Cal Dolomita / Roca Fosforica respecto a la Urea.\n"
-            "4. Cobertura y Palera: Depositar los fertilizantes solubles sobre la palera (2.5-4.5 m) para reducir escorrentia superficial.",
+            "4. Cobertura y Palera: Depositar los fertilizantes solubles sobre la palera (2.5-4.5 m) para reducir escorrentia superficial."
         )
+        pdf.multi_cell(187, 4.5, txt_proto_edaf)
 
         hum_pct = rep.get("humedad_cc_pct", 80)
         est_hum = _limpiar_pdf(rep.get("estado_hum_suelo", "OPTIMO (70% - 90% CC) - MOMENTO IDEAL DE APLICACION"))
@@ -2183,12 +2182,20 @@ def exportar_informe_pdf(rep):
         pdf.set_x(14)
         pdf.set_font("Helvetica", "", 8.0)
         pdf.set_text_color(30, 41, 59)
-        pdf.multi_cell(
-            187,
-            4.3,
+        txt_tanque = (
             "1. Llenar el tanque hasta la mitad con agua limpia y agregar Agrotin SL para regular el pH de mezcla a 6.5 - 7.0.\n"
             "2. Incorporar los micronutrientes quelatados (Boro + Zinc) y sales (Sulfato de Magnesio + Urea Baja Biuret) agitando.\n"
-            "3. Completar volumen a 200 L y aplicar dirigiendo la boquilla al
+            "3. Completar volumen a 200 L y aplicar dirigiendo la boquilla al tercio medio y flecha apical en horas frescas."
+        )
+        pdf.multi_cell(187, 4.3, txt_tanque)
+
+        pdf.set_xy(10, 119)
+        pdf.set_font("Helvetica", "B", 10.0)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "4. MATRIZ DE CUMPLIMIENTO RSPO (PRINCIPIOS Y CRITERIOS P&C)", ln=True)
+
+        pdf.set_x(10)
+        pdf.set_fill_color(2
 
 # ==============================================================================
 # 5. INTERFAZ PRINCIPAL QGIS (ENCABEZADO LIMPIO + PANEL LATERAL + VISOR)
