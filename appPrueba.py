@@ -1686,42 +1686,63 @@ def exportar_informe_pdf(rep):
         palmas_base = int(rep.get("palmas_calc", rep.get("activas", 0) or round(rep.get("ha", 1.0) * 143)))
         ruta_logo = obtener_ruta_logo()
 
-        def dibujar_encabezado(titulo_pag, subtitulo_pag):
-            pdf.set_fill_color(11, 79, 138)
-            pdf.rect(10, 8, 195, 21, style="F")
-            if ruta_logo and os.path.exists(ruta_logo):
-                pdf.image(ruta_logo, x=12, y=9.5, w=16.5)
+        def dibujar_encabezado_pro(pdf, lote_nombre, area_ha, meta_rff, fecha_str):
+    # 1. Fondo principal con degradado simulado (azul corporativo profundo + línea acento verde)
+    x0, y0 = 10, 10
+    w_total, h_total = 190, 28
+    
+    # Caja base azul oscuro elegante (#0B4F8A)
+    pdf.set_fill_color(11, 79, 138)
+    pdf.rect(x0, y0, w_total, h_total, style='F')
+    
+    # Franja inferior de acento verde agronómico (#2E7D32)
+    pdf.set_fill_color(46, 125, 50)
+    pdf.rect(x0, y0 + h_total - 1.5, w_total, 1.5, style='F')
 
-            pdf.set_xy(31, 9.5)
-            pdf.set_font("Helvetica", "B", 9.6)
-            pdf.set_text_color(255, 255, 255)
-            pdf.cell(141, 5.2, _limpiar_pdf(titulo_pag), ln=False)
+    # 2. Contenedores blancos limpios y simétricos para ambos logos (mismo alto y margen)
+    logo_box_w = 22
+    logo_box_h = 21
+    margin_logo = 3.5
 
-            ruta_rspo = _buscar_img_proyecto("logo_rspo")
-            if ruta_rspo:
-                pdf.set_fill_color(255, 255, 255)
-                pdf.rect(175, 9.5, 27, 18, style="F")
-                pdf.image(ruta_rspo, x=176, y=10.2, w=25, h=16.6)
-            else:
-                pdf.set_fill_color(21, 128, 61)
-                pdf.rect(167, 9.5, 35, 17, style="F")
-                pdf.set_xy(168, 12.8)
-                pdf.set_font("Helvetica", "B", 6.8)
-                pdf.set_text_color(255, 255, 255)
-                pdf.multi_cell(33, 3.5, "MARCO RSPO P&C\nSostenibilidad &\nAgricultura 4.0", align="C")
+    # Caja izquierda (Logo Ing. Andrux Porras)
+    pdf.set_fill_color(255, 255, 255)
+    pdf.rect(x0 + margin_logo, y0 + 2.8, logo_box_w, logo_box_h, style='F')
+    # Ajusta la ruta a tu archivo de logo
+    pdf.image("logo_andrux.png", x=x0 + margin_logo + 1, y=y0 + 3.3, w=logo_box_w - 2, h=logo_box_h - 1)
 
-            pdf.set_xy(31, 15.8)
-            pdf.set_font("Helvetica", "", 7.8)
-            pdf.set_text_color(219, 234, 254)
-            pdf.cell(141, 4.2, _limpiar_pdf(subtitulo_pag), ln=True)
+    # Caja derecha (Logo RSPO)
+    x_right_box = x0 + w_total - margin_logo - logo_box_w
+    pdf.rect(x_right_box, y0 + 2.8, logo_box_w, logo_box_h, style='F')
+    pdf.image("logo_rspo.png", x=x_right_box + 1.5, y=y0 + 3.8, w=logo_box_w - 3, h=logo_box_h - 2)
 
-            pdf.set_x(31)
-            pdf.set_font("Helvetica", "", 7.3)
-            info_sub = (
-                f"Ing. Andrux Porras | {lote_limpio} ({rep.get('ha', 0)} ha) | {cult_limpio} | "
-                f"Meta: {rep.get('meta_rff', 24)} t RFF/ha | {rep['fecha']}"
-            )
-            pdf.cell(141, 4.0, _limpiar_pdf(info_sub), ln=True)
+    # 3. Zona central de texto perfectamente alineada
+    x_texto = x0 + margin_logo + logo_box_w + 5
+    w_texto = w_total - 2 * (margin_logo + logo_box_w + 5)
+
+    # Línea 1: Título Principal
+    pdf.set_xy(x_texto, y0 + 3.5)
+    pdf.set_font("Helvetica", "B", 11.5)
+    pdf.set_text_color(255, 255, 255)
+    pdf.cell(w_texto, 5.5, "AGROPALMA PRO 4.0 - PROGRAMA FOLIAR CLIMATICO & AUDITORIA RSPO", ln=True)
+
+    # Línea 2: Subtítulo en azul muy claro (#D6EAF8) para dar contraste
+    pdf.set_x(x_texto)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_text_color(214, 234, 248)
+    pdf.cell(w_texto, 4.5, "Formulacion Foliar Adaptada al Clima Local (Agrotin SL) y Matriz de Cumplimiento P&C", ln=True)
+
+    # Línea divisoria sutil antes de los datos del lote
+    y_sep = y0 + 15.5
+    pdf.set_draw_color(65, 131, 196)
+    pdf.set_line_width(0.2)
+    pdf.line(x_texto, y_sep, x_texto + w_texto, y_sep)
+
+    # Línea 3: Metadatos del lote (en blanco nítido y bien espaciado)
+    pdf.set_xy(x_texto, y_sep + 1.5)
+    pdf.set_font("Helvetica", "B", 8)
+    pdf.set_text_color(255, 255, 255)
+    info_lote = f"Ing. Andrux Porras  |  Lote {lote_nombre} ({area_ha:.2f} ha)  |  Elaeis guineensis  |  Meta: {meta_rff:.1f} t RFF/ha  |  {fecha_str}"
+    pdf.cell(w_texto, 5, info_lote, ln=True)
 
         def dibujar_pie(num_pag):
             pdf.set_xy(10, 265)
