@@ -1426,97 +1426,112 @@ def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
 def exportar_informe_pdf(rep):
     if not FPDF_DISPONIBLE:
         return b""
-    pdf = FPDF(orientation="P", unit="mm", format="Letter")
-    pdf.set_auto_page_break(auto=True, margin=12)
-    pdf.add_page()
+    try:
+        pdf = FPDF(orientation="P", unit="mm", format="Letter")
+        pdf.set_left_margin(10)
+        pdf.set_right_margin(10)
+        pdf.set_auto_page_break(auto=True, margin=12)
+        pdf.add_page()
 
-    ruta_logo = obtener_ruta_logo()
-    if ruta_logo:
-        pdf.image(ruta_logo, x=10, y=10, w=18)
+        ruta_logo = obtener_ruta_logo()
+        if ruta_logo:
+            pdf.image(ruta_logo, x=10, y=10, w=18)
 
-    pdf.set_xy(31, 11)
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.set_text_color(11, 79, 138)
-    pdf.cell(170, 6, "INFORME TECNICO AGRONOMICO Y PLAN NUTRICIONAL", ln=True)
+        pdf.set_xy(31, 11)
+        pdf.set_font("Helvetica", "B", 13)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(170, 6, "INFORME TECNICO AGRONOMICO Y PLAN NUTRICIONAL", ln=True)
 
-    pdf.set_x(31)
-    pdf.set_font("Helvetica", "", 9)
-    pdf.set_text_color(60, 60, 60)
-    pdf.cell(170, 5, f"Ing. Andrux Porras | Lote: {rep['lote']} ({rep['ha']} ha) | EPSG:2202 | Fecha: {rep['fecha']}", ln=True)
-    pdf.line(10, 29, 205, 29)
-    pdf.ln(6)
+        pdf.set_x(31)
+        pdf.set_font("Helvetica", "", 9)
+        pdf.set_text_color(60, 60, 60)
+        lote_limpio = str(rep["lote"]).encode("latin-1", "replace").decode("latin-1")
+        pdf.cell(170, 5, f"Ing. Andrux Porras | Lote: {lote_limpio} ({rep['ha']} ha) | EPSG:2202 | {rep['fecha']}", ln=True)
+        pdf.line(10, 29, 205, 29)
+        pdf.set_xy(10, 33)
 
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.set_text_color(11, 79, 138)
-    pdf.cell(0, 6, "1. RESUMEN DE INDICADORES SATELITALES, SUELO (ISRIC) Y CLIMA (NASA / OPEN-METEO)", ln=True)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.set_text_color(20, 20, 20)
+        pdf.set_font("Helvetica", "B", 10.5)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "1. RESUMEN DE INDICADORES SATELITALES, SUELO (ISRIC) Y CLIMA", ln=True)
+        pdf.set_font("Helvetica", "", 8.8)
+        pdf.set_text_color(20, 20, 20)
 
-    idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
-    resumen_lineas = [
-        f"- Poblacion: {rep['activas']} palmas activas ({rep['densidad']} p/ha) | {rep['fallas']} fallas ({rep['pct_falla']}%) | {rep['resiembras']} resiembras.",
-        f"- Espectral: NDVI = {idx['NDVI']} | NDRE = {idx['NDRE']} | NDWI (Humedad) = {idx['NDWI']} | Clre = {idx['Clre']} | MCARI = {idx['MCARI']}.",
-        f"- Suelo (0-30 cm): {s['clase']} (Arcilla {s['arcilla']}%, Limo {s['limo']}%, Arena {s['arena']}%, pH {s['ph']}, C.Org {s['soc']} g/kg).",
-        f"- Clima & Balance: Radiacion NASA {n['rad']} MJ/m2 | HR {n['rh']}% | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm.",
-    ]
-    for ln_txt in resumen_lineas:
-        pdf.multi_cell(0, 4.8, ln_txt.encode("latin-1", "replace").decode("latin-1"))
-    pdf.ln(2)
+        idx, s, n = rep["indices"], rep["suelo"], rep["nasa"]
+        resumen_lineas = [
+            f"- Poblacion: {rep['activas']} palmas activas ({rep['densidad']} p/ha) | {rep['fallas']} fallas ({rep['pct_falla']}%) | {rep['resiembras']} resiembras.",
+            f"- Espectral: NDVI = {idx['NDVI']} | NDRE = {idx['NDRE']} | NDWI = {idx['NDWI']} | Clre = {idx['Clre']} | MCARI = {idx['MCARI']}.",
+            f"- Suelo (0-30 cm): {s['clase']} (Arcilla {s['arcilla']}%, Limo {s['limo']}%, Arena {s['arena']}%, pH {s['ph']}, C.Org {s['soc']} g/kg).",
+            f"- Clima & Balance: Rad. NASA {n['rad']} MJ/m2 | HR {n['rh']}% | ETo {rep['eto_hoy']} mm/d | Balance 30d: {rep['bal_30d']} mm.",
+        ]
+        for ln_txt in resumen_lineas:
+            pdf.set_x(10)
+            pdf.multi_cell(195, 4.8, ln_txt.encode("latin-1", "replace").decode("latin-1"))
+        pdf.ln(2)
 
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.set_text_color(11, 79, 138)
-    pdf.cell(0, 6, "2. DIAGNOSTICO INTEGRAL DE LA CONDICION DEL LOTE", ln=True)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.set_text_color(20, 20, 20)
-    for d_txt in [
-        f"* Vigor del Dosel: {rep['diag_vigor']}",
-        f"* Estado Clorofilico: {rep['diag_clorofila']}",
-        f"* Condicion Hidrica: {rep['diag_agua']}",
-        f"* Fertilidad Fisica/Quimica: {rep['diag_suelo']}",
-    ]:
-        pdf.multi_cell(0, 4.8, d_txt.encode("latin-1", "replace").decode("latin-1"))
-    pdf.ln(2)
+        pdf.set_x(10)
+        pdf.set_font("Helvetica", "B", 10.5)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "2. DIAGNOSTICO INTEGRAL DE LA CONDICION DEL LOTE", ln=True)
+        pdf.set_font("Helvetica", "", 8.8)
+        pdf.set_text_color(20, 20, 20)
+        for d_txt in [
+            f"* Vigor del Dosel: {rep['diag_vigor']}",
+            f"* Estado Clorofilico: {rep['diag_clorofila']}",
+            f"* Condicion Hidrica: {rep['diag_agua']}",
+            f"* Fertilidad Fisica/Quimica: {rep['diag_suelo']}",
+        ]:
+            pdf.set_x(10)
+            pdf.multi_cell(195, 4.8, d_txt.encode("latin-1", "replace").decode("latin-1"))
+        pdf.ln(2)
 
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.set_text_color(11, 79, 138)
-    pdf.cell(0, 6, "3. AJUSTE DE NUTRICION EDAFICA RECOMENDADA", ln=True)
+        pdf.set_x(10)
+        pdf.set_font("Helvetica", "B", 10.5)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "3. AJUSTE DE NUTRICION EDAFICA RECOMENDADA", ln=True)
 
-    pdf.set_fill_color(230, 238, 248)
-    pdf.set_font("Helvetica", "B", 8.2)
-    pdf.set_text_color(10, 10, 10)
-    pdf.cell(62, 6, "Fuente / Nutriente", border=1, fill=True)
-    pdf.cell(26, 6, "g / Palma", border=1, align="C", fill=True)
-    pdf.cell(28, 6, "Total Lote (kg)", border=1, align="C", fill=True)
-    pdf.cell(79, 6, "Criterio Tecnico", border=1, fill=True, ln=True)
+        pdf.set_x(10)
+        pdf.set_fill_color(230, 238, 248)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(10, 10, 10)
+        pdf.cell(62, 6, "Fuente / Nutriente", border=1, fill=True)
+        pdf.cell(26, 6, "g / Palma", border=1, align="C", fill=True)
+        pdf.cell(28, 6, "Total Lote (kg)", border=1, align="C", fill=True)
+        pdf.cell(79, 6, "Criterio Tecnico", border=1, fill=True, ln=True)
 
-    pdf.set_font("Helvetica", "", 8)
-    for row in rep["plan_edafico"]:
-        pdf.cell(62, 6, row["Fuente / Nutriente"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
-        pdf.cell(26, 6, f"{row['Dosis_g_palma']} g", border=1, align="C")
-        pdf.cell(28, 6, f"{row['Total_Lote_kg']} kg", border=1, align="C")
-        pdf.cell(79, 6, row["Justificacion"][:46].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
-    pdf.ln(3)
+        pdf.set_font("Helvetica", "", 8)
+        for row in rep["plan_edafico"]:
+            pdf.set_x(10)
+            pdf.cell(62, 6, row["Fuente / Nutriente"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
+            pdf.cell(26, 6, f"{row['Dosis_g_palma']} g", border=1, align="C")
+            pdf.cell(28, 6, f"{row['Total_Lote_kg']} kg", border=1, align="C")
+            pdf.cell(79, 6, row["Justificacion"][:46].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
+        pdf.ln(3)
 
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.set_text_color(11, 79, 138)
-    pdf.cell(0, 6, "4. AJUSTE DE NUTRICION FOLIAR (RESIEMBRAS Y RECUPERACION)", ln=True)
+        pdf.set_x(10)
+        pdf.set_font("Helvetica", "B", 10.5)
+        pdf.set_text_color(11, 79, 138)
+        pdf.cell(195, 6, "4. AJUSTE DE NUTRICION FOLIAR (RESIEMBRAS Y RECUPERACION)", ln=True)
 
-    pdf.set_fill_color(230, 238, 248)
-    pdf.set_font("Helvetica", "B", 8.2)
-    pdf.set_text_color(10, 10, 10)
-    pdf.cell(62, 6, "Formulacion Foliar", border=1, fill=True)
-    pdf.cell(32, 6, "Dosis / 200 L", border=1, align="C", fill=True)
-    pdf.cell(42, 6, "Frecuencia", border=1, fill=True)
-    pdf.cell(59, 6, "Objetivo Fisiologico", border=1, fill=True, ln=True)
+        pdf.set_x(10)
+        pdf.set_fill_color(230, 238, 248)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(10, 10, 10)
+        pdf.cell(62, 6, "Formulacion Foliar", border=1, fill=True)
+        pdf.cell(32, 6, "Dosis / 200 L", border=1, align="C", fill=True)
+        pdf.cell(42, 6, "Frecuencia", border=1, fill=True)
+        pdf.cell(59, 6, "Objetivo Fisiologico", border=1, fill=True, ln=True)
 
-    pdf.set_font("Helvetica", "", 8)
-    for row in rep["plan_foliar"]:
-        pdf.cell(62, 6, row["Producto Foliar"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
-        pdf.cell(32, 6, row["Dosis_por_200L"].encode("latin-1", "replace").decode("latin-1"), border=1, align="C")
-        pdf.cell(42, 6, row["Frecuencia"][:24].encode("latin-1", "replace").decode("latin-1"), border=1)
-        pdf.cell(59, 6, row["Objetivo"][:34].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
+        pdf.set_font("Helvetica", "", 8)
+        for row in rep["plan_foliar"]:
+            pdf.set_x(10)
+            pdf.cell(62, 6, row["Producto Foliar"][:35].encode("latin-1", "replace").decode("latin-1"), border=1)
+            pdf.cell(32, 6, row["Dosis_por_200L"].encode("latin-1", "replace").decode("latin-1"), border=1, align="C")
+            pdf.cell(42, 6, row["Frecuencia"][:24].encode("latin-1", "replace").decode("latin-1"), border=1)
+            pdf.cell(59, 6, row["Objetivo"][:34].encode("latin-1", "replace").decode("latin-1"), border=1, ln=True)
 
-    return bytes(pdf.output())
+        return bytes(pdf.output())
+    except Exception:
+        return b""
 
 def exportar_informe_excel(rep, palmas_lote):
     buf = BytesIO()
