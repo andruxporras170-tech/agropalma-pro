@@ -2065,7 +2065,10 @@ def exportar_informe_pdf(rep):
         total_kg_lote = 0.0
         for idx_r, row in enumerate(rep["plan_edafico"]):
             pdf.set_x(10)
-            pdf.set_fill_color(248, 250, 252) if idx_r % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            if idx_r % 2 == 1:
+                pdf.set_fill_color(248, 250, 252)
+            else:
+                pdf.set_fill_color(255, 255, 255)
             f_txt = _limpiar_pdf(row["Fuente / Nutriente"])[:33]
             j_txt = _limpiar_pdf(row["Justificacion"])[:54]
             kg_val = float(row["Total_Lote_kg"])
@@ -2130,7 +2133,10 @@ def exportar_informe_pdf(rep):
         pdf.set_font("Helvetica", "", 7.9)
         for idx_r, row in enumerate(rep["plan_foliar"]):
             pdf.set_x(10)
-            pdf.set_fill_color(248, 250, 252) if idx_r % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            if idx_r % 2 == 1:
+                pdf.set_fill_color(248, 250, 252)
+            else:
+                pdf.set_fill_color(255, 255, 255)
             p_txt = _limpiar_pdf(row["Producto Foliar"])[:34]
             d_txt = _limpiar_pdf(row["Dosis_por_200L"])[:18]
             fr_txt = _limpiar_pdf(row["Frecuencia"])[:25]
@@ -2181,7 +2187,10 @@ def exportar_informe_pdf(rep):
         pdf.set_font("Helvetica", "", 7.9)
         for idx_m, (princ, evid, est_m) in enumerate(matriz_rspo):
             pdf.set_x(10)
-            pdf.set_fill_color(248, 250, 252) if idx_m % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            if idx_m % 2 == 1:
+                pdf.set_fill_color(248, 250, 252)
+            else:
+                pdf.set_fill_color(255, 255, 255)
             pdf.set_text_color(15, 23, 42)
             pdf.cell(44, 7.2, _limpiar_pdf(princ), border=1, fill=True)
             pdf.cell(117, 7.2, _limpiar_pdf(evid), border=1, fill=True)
