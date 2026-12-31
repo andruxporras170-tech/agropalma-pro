@@ -1686,7 +1686,7 @@ def exportar_informe_pdf(rep):
         palmas_base = int(rep.get("palmas_calc", rep.get("activas", 0) or round(rep.get("ha", 1.0) * 143)))
         ruta_logo = obtener_ruta_logo()
 
-                def _recortar_margen_blanco(ruta_img, nombre_tmp):
+        def _recortar_margen_blanco(ruta_img, nombre_tmp):
             try:
                 im = Image.open(ruta_img).convert("RGB")
                 gray = im.convert("L")
