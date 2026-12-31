@@ -1665,186 +1665,203 @@ def generar_diagnostico_y_plan_nutricional(lote_act, info_l, palmas_lote):
     }
 
 
+from PIL import Image, ImageDraw, ImageFont
+
+def _cargar_fuente_pdf(tamano, negrita=False):
+    rutas = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+        ]
+        if negrita
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ]
+    )
+    for r in rutas:
+        if os.path.exists(r):
+            try:
+                return ImageFont.truetype(r, tamano)
+            except Exception:
+                pass
+    try:
+        return ImageFont.load_default(size=tamano)
+    except Exception:
+        return ImageFont.load_default()
+
 def _dibujar_infografia_palma_pdf(rep):
-    """Pagina 1: Esquema Fisiologico Completo de Palma + Textura/pH de Suelo + Balance Hidrico."""
-    W, H = 1350, 420
+    """Pagina 1: Palma Estilizada + Medidor Circular pH/Suelo + Balance Hidrico (Alta Nitidez)."""
+    W, H = 1500, 480
     img = Image.new("RGB", (W, H), (248, 250, 252))
     draw = ImageDraw.Draw(img)
 
-    # PANEL 1: MAPA FISIOLOGICO DE ACCION EN PALMA
-    draw.rectangle([12, 12, 475, 408], fill=(255, 255, 255), outline=(203, 213, 225), width=2)
-    draw.text((26, 22), "A. MAPA FISIOLOGICO DE ACCION (CENIPALMA / MPOB)", fill=(11, 79, 138))
+    f_tit = _cargar_fuente_pdf(20, negrita=True)
+    f_sub = _cargar_fuente_pdf(17, negrita=True)
+    f_txt = _cargar_fuente_pdf(15, negrita=False)
+    f_big = _cargar_fuente_pdf(30, negrita=True)
 
-    cx, cy_copa = 135, 180
-    draw.rectangle([26, 345, 245, 365], fill=(146, 64, 14))
-    for rx in [-55, -30, -10, 15, 40, 65]:
-        draw.line([cx, 345, cx + rx, 385], fill=(120, 53, 15), width=3)
+    # PANEL 1: ESQUEMA FISIOLOGICO DE PALMA
+    draw.rounded_rectangle([10, 10, 520, 470], radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    draw.text((26, 22), "A. FISIOLOGIA DE NUTRICION (MPOB / CENIPALMA)", font=f_tit, fill=(11, 79, 138))
 
-    draw.polygon([(cx - 16, 345), (cx + 16, 345), (cx + 11, cy_copa), (cx - 11, cy_copa)], fill=(101, 67, 33))
-    for y_cic in range(cy_copa + 15, 338, 16):
-        draw.line([cx - 13, y_cic, cx + 13, y_cic + 5], fill=(69, 44, 20), width=2)
+    cx, cy_copa = 140, 215
+    # Suelo y raices
+    draw.rounded_rectangle([24, 395, 256, 422], radius=6, fill=(146, 64, 14))
+    for rx in [-75, -45, -18, 12, 42, 72]:
+        draw.line([cx, 398, cx + rx, 448], fill=(120, 53, 15), width=4)
 
-    draw.ellipse([cx - 26, cy_copa + 6, cx - 8, cy_copa + 28], fill=(234, 88, 12), outline=(154, 52, 18))
-    draw.ellipse([cx + 8, cy_copa + 8, cx + 26, cy_copa + 30], fill=(220, 38, 38), outline=(153, 27, 27))
+    # Estipe (tronco con cicatrices foliares)
+    draw.polygon([(cx - 18, 395), (cx + 18, 395), (cx + 12, cy_copa), (cx - 12, cy_copa)], fill=(113, 63, 18))
+    for y_cic in range(cy_copa + 16, 388, 16):
+        draw.line([cx - 15, y_cic, cx + 15, y_cic + 6], fill=(69, 44, 20), width=3)
 
+    # Racimos RFF
+    draw.ellipse([cx - 30, cy_copa + 8, cx - 8, cy_copa + 36], fill=(234, 88, 12), outline=(154, 52, 18), width=2)
+    draw.ellipse([cx + 8, cy_copa + 10, cx + 30, cy_copa + 38], fill=(220, 38, 38), outline=(153, 27, 27), width=2)
+
+    # Frondas arqueadas
     frondas = [
-        ([(cx, cy_copa), (cx - 5, cy_copa - 85), (cx + 5, cy_copa - 85)], (132, 204, 22)),
-        ([(cx, cy_copa), (cx - 65, cy_copa - 65), (cx - 85, cy_copa - 35)], (22, 163, 74)),
-        ([(cx, cy_copa), (cx + 65, cy_copa - 65), (cx + 85, cy_copa - 35)], (22, 163, 74)),
-        ([(cx, cy_copa), (cx - 90, cy_copa - 20), (cx - 105, cy_copa + 15)], (21, 128, 61)),
-        ([(cx, cy_copa), (cx + 90, cy_copa - 20), (cx + 105, cy_copa + 15)], (21, 128, 61)),
-        ([(cx, cy_copa), (cx - 75, cy_copa + 25), (cx - 90, cy_copa + 60)], (101, 163, 13)),
-        ([(cx, cy_copa), (cx + 75, cy_copa + 25), (cx + 90, cy_copa + 60)], (101, 163, 13)),
+        ([(cx, cy_copa), (cx - 7, cy_copa - 105), (cx + 7, cy_copa - 105)], (132, 204, 22)),
+        ([(cx, cy_copa), (cx - 80, cy_copa - 80), (cx - 105, cy_copa - 42)], (22, 163, 74)),
+        ([(cx, cy_copa), (cx + 80, cy_copa - 80), (cx + 105, cy_copa - 42)], (22, 163, 74)),
+        ([(cx, cy_copa), (cx - 110, cy_copa - 22), (cx - 125, cy_copa + 18)], (21, 128, 61)),
+        ([(cx, cy_copa), (cx + 110, cy_copa - 22), (cx + 125, cy_copa + 18)], (21, 128, 61)),
+        ([(cx, cy_copa), (cx - 90, cy_copa + 30), (cx - 108, cy_copa + 72)], (101, 163, 13)),
+        ([(cx, cy_copa), (cx + 90, cy_copa + 30), (cx + 108, cy_copa + 72)], (101, 163, 13)),
     ]
     for pts_f, col_f in frondas:
         draw.polygon(pts_f, fill=col_f)
 
     etiquetas_palma = [
-        (cx + 4, cy_copa - 72, 255, 58, "1. FLECHA APICAL (B + Zn)", "Elongacion y sanidad", (101, 163, 13)),
-        (cx + 70, cy_copa - 18, 255, 142, "2. DOSIER / HOJA 17 (N+Mg)", "Clorofila (B05-B07)", (22, 163, 74)),
-        (cx + 22, cy_copa + 18, 255, 226, "3. RACIMOS / RFF (K + B)", "Llenado y peso aceite", (234, 88, 12)),
-        (cx + 35, 355, 255, 310, "4. SISTEMA RADICULAR (Ca)", "pH y absorcion hidrica", (120, 53, 15)),
+        (cx + 5, cy_copa - 88, 272, 66, "1. Flecha (B + Zn)", "Elongacion apical", (101, 163, 13)),
+        (cx + 85, cy_copa - 20, 272, 164, "2. Hoja 17 (N + Mg)", "Clorofila Red Edge", (22, 163, 74)),
+        (cx + 26, cy_copa + 22, 272, 262, "3. Racimos (K + B)", "Llenado de RFF", (234, 88, 12)),
+        (cx + 42, 408, 272, 360, "4. Raices (Ca + Mg)", "pH y absorcion", (120, 53, 15)),
     ]
     for x0, y0, x1, y1, tit_e, sub_e, col_e in etiquetas_palma:
-        draw.line([x0, y0, x1 - 5, y1 + 14], fill=col_e, width=2)
-        draw.ellipse([x0 - 4, y0 - 4, x0 + 4, y0 + 4], fill=col_e)
-        draw.rectangle([x1, y1, 462, y1 + 56], fill=(248, 250, 252), outline=col_e, width=2)
-        draw.text((x1 + 6, y1 + 7), tit_e, fill=col_e)
-        draw.text((x1 + 6, y1 + 30), sub_e, fill=(51, 65, 85))
+        draw.line([x0, y0, x1 - 4, y1 + 35], fill=col_e, width=3)
+        draw.ellipse([x0 - 5, y0 - 5, x0 + 5, y0 + 5], fill=col_e)
+        draw.rounded_rectangle([x1, y1, 506, y1 + 74], radius=8, fill=(248, 250, 252), outline=col_e, width=2)
+        draw.text((x1 + 10, y1 + 10), tit_e, font=f_sub, fill=col_e)
+        draw.text((x1 + 10, y1 + 40), sub_e, font=f_txt, fill=(51, 65, 85))
 
-    # PANEL 2: PERFIL TEXTURAL Y PH DEL SUELO
-    draw.rectangle([490, 12, 915, 408], fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    # PANEL 2: SUELO ISRIC Y MEDIDOR CIRCULAR DE PH
+    draw.rounded_rectangle([535, 10, 1015, 470], radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
     s = rep["suelo"]
-    draw.text((505, 22), "B. PERFIL DE SUELO ISRIC (0-30 CM)", fill=(11, 79, 138))
+    draw.text((552, 22), f"B. SUELO ISRIC: {_limpiar_pdf(s['clase']).upper()}", font=f_tit, fill=(11, 79, 138))
 
-    x_s, w_s = 505, 390
+    # Barra textural con porcentajes encima
+    x_s, w_s = 552, 445
     w_arc = int((s["arcilla"] / 100.0) * w_s)
     w_lim = int((s["limo"] / 100.0) * w_s)
-    draw.rectangle([x_s, 62, x_s + w_arc, 106], fill=(180, 83, 9))
-    draw.rectangle([x_s + w_arc, 62, x_s + w_arc + w_lim, 106], fill=(217, 119, 6))
-    draw.rectangle([x_s + w_arc + w_lim, 62, x_s + w_s, 106], fill=(251, 191, 36))
+    draw.rectangle([x_s, 72, x_s + w_arc, 120], fill=(180, 83, 9))
+    draw.rectangle([x_s + w_arc, 72, x_s + w_arc + w_lim, 120], fill=(217, 119, 6))
+    draw.rectangle([x_s + w_arc + w_lim, 72, x_s + w_s, 120], fill=(251, 191, 36))
 
-    y_leg = 122
-    for txt_l, col_l in [
-        (f"Arcilla: {s['arcilla']}% (Retencion agua/cationes)", (180, 83, 9)),
-        (f"Limo: {s['limo']}% (Reserva mineral media)", (217, 119, 6)),
-        (f"Arena: {s['arena']}% (Aireacion y drenaje)", (251, 191, 36)),
-    ]:
-        draw.rectangle([505, y_leg, 523, y_leg + 18], fill=col_l)
-        draw.text((532, y_leg + 2), txt_l, fill=(30, 41, 59))
-        y_leg += 30
+    draw.text((x_s, 132), f"Arcilla {s['arcilla']}%", font=f_sub, fill=(180, 83, 9))
+    draw.text((x_s + 155, 132), f"Limo {s['limo']}%", font=f_sub, fill=(180, 83, 9))
+    draw.text((x_s + 305, 132), f"Arena {s['arena']}%", font=f_sub, fill=(161, 98, 7))
 
-    draw.line([505, 225, 895, 225], fill=(226, 232, 240), width=2)
-    draw.text((505, 238), f"pH Suelo: {s['ph']}   |   C. Organico: {s['soc']} g/kg ({_limpiar_pdf(s['clase'])})", fill=(15, 23, 42))
-    draw.rectangle([505, 270, 895, 290], fill=(254, 202, 202))
-    draw.rectangle([585, 270, 750, 290], fill=(134, 239, 172))
-    ph_x = int(505 + min(max((s["ph"] - 4.0) / 4.0, 0.0), 1.0) * 390)
-    draw.ellipse([ph_x - 8, 265, ph_x + 8, 295], fill=(11, 79, 138))
-    draw.text((505, 300), "4.0 Acido       Rango Ideal Palma       8.0 Alcalino", fill=(100, 116, 139))
+    # Medidor Circular (Gauge) de pH
+    gx, gy, gr = 655, 285, 85
+    draw.arc([gx - gr, gy - gr, gx + gr, gy + gr], start=180, end=235, fill=(239, 68, 68), width=22)
+    draw.arc([gx - gr, gy - gr, gx + gr, gy + gr], start=235, end=310, fill=(34, 197, 94), width=22)
+    draw.arc([gx - gr, gy - gr, gx + gr, gy + gr], start=310, end=360, fill=(59, 130, 246), width=22)
+    draw.text((gx - 38, gy - 32), f"{s['ph']}", font=f_big, fill=(15, 23, 42))
+    draw.text((gx - 34, gy + 6), "pH Suelo", font=f_txt, fill=(71, 85, 105))
+    draw.text((gx - 95, gy + 22), "4.0 Acido", font=f_txt, fill=(100, 116, 139))
+    draw.text((gx + 32, gy + 22), "8.0 Alc.", font=f_txt, fill=(100, 116, 139))
+
+    # Tarjetas de C. Organico y Densidad a la derecha del Gauge
+    draw.rounded_rectangle([775, 195, 998, 280], radius=10, fill=(248, 250, 252), outline=(203, 213, 225), width=2)
+    draw.text((788, 206), "C. Organico (0-30cm):", font=f_txt, fill=(71, 85, 105))
+    draw.text((788, 234), f"{s['soc']} g/kg", font=f_tit, fill=(15, 23, 42))
 
     palmas_base = int(rep.get("palmas_calc", rep.get("activas", 0) or round(rep.get("ha", 1.0) * 143)))
-    pob_txt = (
-        f"Censo activo: {rep['activas']:,} palmas ({rep['densidad']} p/ha)"
-        if rep.get("activas", 0) > 0
-        else f"Base calculo RSPO: {palmas_base:,} palmas ({rep['densidad']} p/ha)"
-    )
-    draw.rectangle([505, 336, 895, 382], fill=(239, 246, 255), outline=(147, 197, 253))
-    draw.text((515, 350), pob_txt, fill=(11, 79, 138))
+    draw.rounded_rectangle([775, 295, 998, 380], radius=10, fill=(239, 246, 255), outline=(147, 197, 253), width=2)
+    draw.text((788, 306), "Poblacion Base RSPO:", font=f_txt, fill=(3, 105, 161))
+    draw.text((788, 334), f"{palmas_base:,} palmas", font=f_tit, fill=(11, 79, 138))
+
+    draw.text((552, 415), f"Densidad actual: {rep['densidad']} palmas/ha | Area neta: {rep['ha']} ha", font=f_sub, fill=(51, 65, 85))
 
     # PANEL 3: BALANCE HIDRICO Y RADIACION
-    draw.rectangle([930, 12, 1338, 408], fill=(255, 255, 255), outline=(203, 213, 225), width=2)
-    draw.text((945, 22), "C. BALANCE HIDRICO Y RADIACION (30D)", fill=(11, 79, 138))
+    draw.rounded_rectangle([1030, 10, 1490, 470], radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    draw.text((1048, 22), "C. BALANCE HIDRICO (30 DIAS)", font=f_tit, fill=(11, 79, 138))
 
     lluvia = max(0.0, float(rep.get("lluvia_30d", 80.0)))
     demanda = max(1.0, round(lluvia - float(rep.get("bal_30d", -40.0)), 1))
     max_v = max(lluvia, demanda, 160.0)
-    y_base = 305
+    y_base = 345
 
-    h_ll = int((lluvia / max_v) * 195)
-    h_dm = int((demanda / max_v) * 195)
+    h_ll = int((lluvia / max_v) * 215)
+    h_dm = int((demanda / max_v) * 215)
 
-    draw.rectangle([975, y_base - h_ll, 1055, y_base], fill=(14, 165, 233))
-    draw.text((975, y_base - h_ll - 22), f"{lluvia:.0f} mm", fill=(3, 105, 161))
-    draw.text((980, y_base + 8), "Lluvia 30d", fill=(30, 41, 59))
+    draw.rounded_rectangle([1075, y_base - h_ll, 1170, y_base], radius=8, fill=(14, 165, 233))
+    draw.text((1080, y_base - h_ll - 28), f"{lluvia:.0f} mm", font=f_sub, fill=(3, 105, 161))
+    draw.text((1080, y_base + 12), "Lluvia 30d", font=f_sub, fill=(30, 41, 59))
 
-    draw.rectangle([1115, y_base - h_dm, 1195, y_base], fill=(249, 115, 22))
-    draw.text((1115, y_base - h_dm - 22), f"{demanda:.0f} mm", fill=(194, 65, 12))
-    draw.text((1110, y_base + 8), "Demanda ETo", fill=(30, 41, 59))
+    draw.rounded_rectangle([1225, y_base - h_dm, 1320, y_base], radius=8, fill=(249, 115, 22))
+    draw.text((1230, y_base - h_dm - 28), f"{demanda:.0f} mm", font=f_sub, fill=(194, 65, 12))
+    draw.text((1220, y_base + 12), "Demanda ETo", font=f_sub, fill=(30, 41, 59))
 
-    draw.rectangle([1215, 145, 1328, 235], fill=(240, 249, 255), outline=(125, 211, 252))
-    draw.text((1222, 155), "Demanda", fill=(3, 105, 161))
-    draw.text((1222, 173), "Cenipalma:", fill=(3, 105, 161))
-    draw.text((1222, 193), "350-385", fill=(15, 23, 42))
-    draw.text((1222, 211), "L/palma/dia", fill=(71, 85, 105))
+    draw.rounded_rectangle([1348, 150, 1475, 265], radius=10, fill=(240, 249, 255), outline=(125, 211, 252), width=2)
+    draw.text((1358, 162), "Demanda:", font=f_txt, fill=(3, 105, 161))
+    draw.text((1358, 190), "350-385", font=f_tit, fill=(15, 23, 42))
+    draw.text((1358, 222), "L/palma/d", font=f_txt, fill=(71, 85, 105))
 
     bal = rep.get("bal_30d", 0)
     col_b = (220, 38, 38) if bal < -30 else (22, 163, 74)
-    draw.text((945, 345), f"Balance Neto: {bal:+.1f} mm | ETo hoy: {rep['eto_hoy']} mm/d", fill=col_b)
-    draw.text((945, 370), f"Radiacion NASA: {rep['nasa']['rad']} MJ/m2 | HR: {rep['nasa']['rh']}%", fill=(71, 85, 105))
+    draw.text((1048, 395), f"Balance Neto: {bal:+.1f} mm | ETo: {rep['eto_hoy']} mm/d", font=f_sub, fill=col_b)
+    draw.text((1048, 428), f"Rad. NASA: {rep['nasa']['rad']} MJ/m2 | HR: {rep['nasa']['rh']}%", font=f_txt, fill=(71, 85, 105))
 
     tmp_path = os.path.join(tempfile.gettempdir(), "infografia_palma_p1.png")
     img.save(tmp_path, format="PNG")
     return tmp_path
 
-
 def _dibujar_guia_edafica_humedad_pdf(rep):
-    """Pagina 2: Diagrama Radial de Ubicacion de Fertilizante + Termometro de Humedad del Suelo (% CC)."""
-    W, H = 1350, 460
+    """Pagina 2: Zonificacion Radial Nitida + Termometro de Humedad (% CC)."""
+    W, H = 1500, 500
     img = Image.new("RGB", (W, H), (248, 250, 252))
     draw = ImageDraw.Draw(img)
 
-    # MITAD IZQUIERDA: ZONIFICACION RADIAL DE FERTILIZACION EN PALMA
-    draw.rectangle([12, 12, 685, 448], fill=(255, 255, 255), outline=(203, 213, 225), width=2)
-    draw.text((26, 22), "1. ZONIFICACION RADIAL Y UBICACION DEL FERTILIZANTE", fill=(11, 79, 138))
+    f_tit = _cargar_fuente_pdf(20, negrita=True)
+    f_sub = _cargar_fuente_pdf(17, negrita=True)
+    f_txt = _cargar_fuente_pdf(15, negrita=False)
 
-    cx_r, cy_r = 175, 225
-    draw.ellipse([cx_r - 135, cy_r - 135, cx_r + 135, cy_r + 135], fill=(187, 247, 208), outline=(22, 163, 74), width=3)
-    draw.ellipse([cx_r - 82, cy_r - 82, cx_r + 82, cy_r + 82], fill=(254, 240, 138), outline=(202, 138, 4), width=3)
-    draw.ellipse([cx_r - 36, cy_r - 36, cx_r + 36, cy_r + 36], fill=(254, 202, 202), outline=(220, 38, 38), width=3)
-    draw.ellipse([cx_r - 14, cy_r - 14, cx_r + 14, cy_r + 14], fill=(101, 67, 33))
+    # MITAD IZQUIERDA: ZONIFICACION RADIAL
+    draw.rounded_rectangle([10, 10, 740, 490], radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    draw.text((26, 22), "1. ZONIFICACION RADIAL DE FERTILIZANTE", font=f_tit, fill=(11, 79, 138))
 
-    draw.text((cx_r - 16, cy_r - 28), "0-1m", fill=(153, 27, 27))
-    draw.text((cx_r - 24, cy_r + 48), "1.0-2.5m", fill=(133, 77, 14))
-    draw.text((cx_r - 24, cy_r + 102), "2.5-4.5m", fill=(21, 128, 61))
-    draw.text((62, 385), "Vista en Planta (Radio desde el tronco)", fill=(71, 85, 105))
+    cx_r, cy_r = 185, 250
+    draw.ellipse([cx_r - 150, cy_r - 150, cx_r + 150, cy_r + 150], fill=(187, 247, 208), outline=(22, 163, 74), width=4)
+    draw.ellipse([cx_r - 92, cy_r - 92, cx_r + 92, cy_r + 92], fill=(254, 240, 138), outline=(202, 138, 4), width=4)
+    draw.ellipse([cx_r - 42, cy_r - 42, cx_r + 42, cy_r + 42], fill=(254, 202, 202), outline=(220, 38, 38), width=4)
+    draw.ellipse([cx_r - 16, cy_r - 16, cx_r + 16, cy_r + 16], fill=(101, 67, 33))
+
+    draw.text((cx_r - 22, cy_r - 36), "0-1m", font=f_txt, fill=(153, 27, 27))
+    draw.text((cx_r - 34, cy_r + 54), "1.0-2.5m", font=f_txt, fill=(133, 77, 14))
+    draw.text((cx_r - 34, cy_r + 114), "2.5-4.5m", font=f_txt, fill=(21, 128, 61))
+    draw.text((48, 430), "Vista en Planta (Radio desde tronco)", font=f_txt, fill=(71, 85, 105))
 
     zonas_txt = [
-        (
-            "ZONA 1 (0.0 - 1.0 m): EXCLUSION",
-            "No aplicar fertilizante pegado al tronco;",
-            "riesgo de quemadura y baja absorcion.",
-            (220, 38, 38),
-            (254, 242, 242),
-            60,
-        ),
-        (
-            "ZONA 2 (1.0 - 2.5 m): PLATO LIMPIO",
-            "Aplicar Borax, Dolomita y Fosforo;",
-            "requieren contacto directo con suelo.",
-            (180, 83, 9),
-            (254, 252, 232),
-            185,
-        ),
-        (
-            "ZONA 3 (2.5 - 4.5 m): BORDE Y PALERA",
-            "Mayor densidad de raices absorbentes ->",
-            "Aplicar Urea (N), KCl (K) y Kieserita (Mg).",
-            (21, 128, 61),
-            (240, 253, 244),
-            310,
-        ),
+        ("ZONA 1 (0 - 1.0 m): EXCLUSION", "No aplicar pegado al tronco;", "evita quemadura radicular.", (220, 38, 38), (254, 242, 242), 68),
+        ("ZONA 2 (1.0 - 2.5 m): PLATO", "Borax, Dolomita y Fosforo;", "contacto directo con suelo.", (180, 83, 9), (254, 252, 232), 204),
+        ("ZONA 3 (2.5 - 4.5 m): PALERA", "Urea (N), KCl (K) y Kieserita;", "maxima densidad de raices.", (21, 128, 61), (240, 253, 244), 340),
     ]
     for tit_z, l1_z, l2_z, col_z, bg_z, y_z in zonas_txt:
-        draw.rectangle([330, y_z, 670, y_z + 106], fill=bg_z, outline=col_z, width=2)
-        draw.text((342, y_z + 10), tit_z, fill=col_z)
-        draw.text((342, y_z + 38), l1_z, fill=(30, 41, 59))
-        draw.text((342, y_z + 64), l2_z, fill=(30, 41, 59))
+        draw.rounded_rectangle([355, y_z, 722, y_z + 116], radius=10, fill=bg_z, outline=col_z, width=2)
+        draw.text((368, y_z + 10), tit_z, font=f_sub, fill=col_z)
+        draw.text((368, y_z + 44), l1_z, font=f_txt, fill=(30, 41, 59))
+        draw.text((368, y_z + 74), l2_z, font=f_txt, fill=(30, 41, 59))
 
-    # MITAD DERECHA: MOMENTO DE APLICACION SEGUN HUMEDAD DEL SUELO (% CC)
-    draw.rectangle([700, 12, 1338, 448], fill=(255, 255, 255), outline=(203, 213, 225), width=2)
-    draw.text((715, 22), "2. HUMEDAD DEL SUELO AL APLICAR (% CAPACIDAD DE CAMPO)", fill=(11, 79, 138))
+    # MITAD DERECHA: TERMOMETRO HUMEDAD (% CC)
+    draw.rounded_rectangle([755, 10, 1490, 490], radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    draw.text((772, 22), "2. HUMEDAD DEL SUELO (% CAPACIDAD DE CAMPO)", font=f_tit, fill=(11, 79, 138))
 
-    bx, by_top, by_bot, bw = 735, 68, 395, 38
+    bx, by_top, by_bot, bw = 795, 72, 420, 44
     h_tot = by_bot - by_top
     draw.rectangle([bx, by_top, bx + bw, by_top + int(h_tot * 0.25)], fill=(59, 130, 246))
     draw.rectangle([bx, by_top + int(h_tot * 0.25), bx + bw, by_top + int(h_tot * 0.65)], fill=(34, 197, 94))
@@ -1853,44 +1870,25 @@ def _dibujar_guia_edafica_humedad_pdf(rep):
 
     hum_pct = rep.get("humedad_cc_pct", 80)
     y_ind = int(by_bot - min(max(hum_pct / 120.0, 0.05), 0.95) * h_tot)
-    draw.polygon([(bx + bw + 4, y_ind), (bx + bw + 20, y_ind - 9), (bx + bw + 20, y_ind + 9)], fill=(15, 23, 42))
+    draw.polygon([(bx + bw + 6, y_ind), (bx + bw + 26, y_ind - 11), (bx + bw + 26, y_ind + 11)], fill=(15, 23, 42))
 
     estados_h = [
-        (
-            "SATURADO (> 100% CC) - NO APLICAR (RSPO 7.4 / 7.7)",
-            "Suelo encharcado: lavado por escorrentia y lixiviacion de N y K.",
-            (37, 99, 235),
-            (239, 246, 255),
-            68,
-        ),
-        (
-            "OPTIMO (70% - 90% CC) - MOMENTO IDEAL",
-            "Suelo humedo sin charcos tras primeras lluvias o riego: maxima absorcion.",
-            (21, 128, 61),
-            (240, 253, 244),
-            180,
-        ),
-        (
-            "SECO (< 50% CC) - SUSPENDER APLICACION SIN RIEGO",
-            "Perdida de absorcion N (-78%) y K (-57%); volatilizacion de Urea.",
-            (220, 38, 38),
-            (254, 242, 242),
-            292,
-        ),
+        ("SATURADO (> 100% CC) - NO APLICAR", "Suelo encharcado: lavado por escorrentia (RSPO 7.4).", (37, 99, 235), (239, 246, 255), 72),
+        ("OPTIMO (70% - 90% CC) - MOMENTO IDEAL", "Suelo humedo sin charcos: maxima absorcion.", (21, 128, 61), (240, 253, 244), 192),
+        ("SECO (< 50% CC) - SUSPENDER SIN RIEGO", "Caida absorcion N (-78%) y K (-57%); volatilizacion.", (220, 38, 38), (254, 242, 242), 312),
     ]
     for tit_h, desc_h, col_h, bg_h, y_h in estados_h:
-        draw.rectangle([800, y_h, 1322, y_h + 98], fill=bg_h, outline=col_h, width=2)
-        draw.text((812, y_h + 12), tit_h, fill=col_h)
-        draw.text((812, y_h + 44), desc_h, fill=(30, 41, 59))
+        draw.rounded_rectangle([875, y_h, 1472, y_h + 105], radius=10, fill=bg_h, outline=col_h, width=2)
+        draw.text((890, y_h + 14), tit_h, font=f_sub, fill=col_h)
+        draw.text((890, y_h + 52), desc_h, font=f_txt, fill=(30, 41, 59))
 
     est_hum_txt = _limpiar_pdf(rep.get("estado_hum_suelo", "OPTIMO (70% - 90% CC)"))
     lote_txt = _limpiar_pdf(rep.get("lote", "Lote"))
-    draw.text((715, 414), f"Estado actual en {lote_txt}: {est_hum_txt}", fill=(15, 23, 42))
+    draw.text((772, 444), f"Estado actual ({lote_txt}): {est_hum_txt}", font=f_sub, fill=(15, 23, 42))
 
     tmp_path2 = os.path.join(tempfile.gettempdir(), "guia_edafica_p2.png")
     img.save(tmp_path2, format="PNG")
     return tmp_path2
-
 
 def exportar_informe_pdf(rep):
     if not FPDF_DISPONIBLE:
